@@ -5,6 +5,7 @@ import (
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	transport2 "github.com/nyan233/littlerpc/core/common/transport"
 	container2 "github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/middle/ns"
@@ -169,9 +170,8 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 }
 
 func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqList, rspList []interface{}) (err error2.LErrorDesc) {
-	mp := sharedPool.TakeMessagePool()
-	writeMsg := mp.Get().(*message.Message)
-	defer mp.Put(writeMsg)
+	writeMsg := sharedpool.GetMessage()
+	defer sharedpool.PutMessage(writeMsg)
 	writeMsg.Reset()
 	writeMsg.SetServiceName(service)
 	writeMsg.SetMsgType(message.Call)

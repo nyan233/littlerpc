@@ -3,13 +3,10 @@ package msgwriter
 import (
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/transport"
-	"github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/middle/packer"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 	messageGen "github.com/nyan233/littlerpc/core/protocol/message/gen"
-	"github.com/nyan233/littlerpc/core/protocol/message/mux"
 	"github.com/stretchr/testify/assert"
-	"sync"
 	"syscall"
 	"testing"
 )
@@ -48,12 +45,6 @@ func testWriter(t *testing.T, writer Writer) {
 		Message: msg,
 		Conn:    &NilConn{},
 		Encoder: packer.Get("text"),
-		Pool: &sync.Pool{
-			New: func() interface{} {
-				var tmp container.Slice[byte] = make([]byte, mux.MaxBlockSize)
-				return &tmp
-			},
-		},
 		OnDebug: nil,
 		EHandle: errorhandler.DefaultErrHandler,
 	}

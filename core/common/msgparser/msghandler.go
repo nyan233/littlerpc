@@ -12,7 +12,7 @@ type Action int
 type BaseLenType int
 
 const (
-	UnmarshalBase     Action = 0x34 // 已经序列化基本信息, 但是还够不成一个完整的消息, 需要将消息提升到noReadyBuffer中
+	UnmarshalBase     Action = 0x34 // Handler只解析了基本信息, 尚未形成完整消息
 	UnmarshalComplete Action = 0x45 // 序列化完整消息完成
 
 	// SingleRequest 数据在单次请求中被传完, 适合HTTP之类的协议, LMessageParser在遇到

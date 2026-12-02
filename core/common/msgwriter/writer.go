@@ -7,7 +7,6 @@ import (
 	"github.com/nyan233/littlerpc/core/middle/packer"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
-	"sync"
 )
 
 const DefaultWriter = "lrpc-trait"
@@ -31,8 +30,6 @@ type Argument struct {
 	Message *message.Message
 	Conn    transport.ConnAdapter
 	Encoder packer.Packer
-	// 用于统一内存复用的池, 类型是: *container.Slice[byte]
-	Pool *sync.Pool
 	// 不为nil时则说明Server开启了Debug模式
 	// 为true表示开启了Mux
 	OnDebug func([]byte, bool)

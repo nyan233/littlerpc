@@ -2,8 +2,9 @@ package msgwriter
 
 import (
 	"fmt"
+
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
-	"github.com/nyan233/littlerpc/core/container"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	mux2 "github.com/nyan233/littlerpc/core/protocol/message/mux"
 	"github.com/nyan233/littlerpc/core/utils/random"
@@ -26,8 +27,10 @@ func (l *lRPCMux) Write(arg Argument, header byte) perror.LErrorDesc {
 	msg := arg.Message
 	// write data
 	// 大于一个MuxBlock时则分片发送
-	buf1 := arg.Pool.Get().(*container.Slice[byte])
-	buf2 := arg.Pool.Get().(*container.Slice[byte])
+	buf1 := sharedpool.GetBytes()
+	buf2 := sharedpool.GetBytes()
+	defer sharedpool.PutBytes(buf1)
+	defer sharedpool.PutBytes(buf2)
 	iter, err := mux2.MarshalIteratorFromMessage(msg, buf1, buf2, mux2.Block{
 		Flags:    mux2.Enabled,
 		StreamId: random.FastRand(),
@@ -41,9 +44,7 @@ func (l *lRPCMux) Write(arg Argument, header byte) perror.LErrorDesc {
 				arg.OnComplete(bytes, err)
 			}
 		}
-		arg.Pool.Put(buf2)
 	}()
-	arg.Pool.Put(buf1)
 	if err != nil {
 		return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageEncoding, fmt.Sprintf("Encoding Iterator failed %v", err))
 	}
