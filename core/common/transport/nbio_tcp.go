@@ -165,11 +165,16 @@ type nConnWrap struct {
 	*nbio.Conn
 }
 
+// nbio leaves session synchronization to the caller.
 func (n *nConnWrap) SetSource(s interface{}) {
+	n.Lock()
+	defer n.Unlock()
 	n.SetSession(s)
 }
 
 func (n *nConnWrap) Source() interface{} {
+	n.Lock()
+	defer n.Unlock()
 	return n.Session()
 }
 
