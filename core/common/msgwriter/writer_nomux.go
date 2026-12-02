@@ -2,8 +2,9 @@ package msgwriter
 
 import (
 	"fmt"
+
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
-	"github.com/nyan233/littlerpc/core/container"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
 )
@@ -22,9 +23,9 @@ func (l *lRPCNoMux) Write(arg Argument, header byte) (err perror.LErrorDesc) {
 	if err = encoder(arg); err != nil {
 		return err
 	}
-	bp := arg.Pool.Get().(*container.Slice[byte])
+	bp := sharedpool.GetBytes()
 	bp.Reset()
-	defer arg.Pool.Put(bp)
+	defer sharedpool.PutBytes(bp)
 	marshalErr := message2.Marshal(arg.Message, bp)
 	if marshalErr != nil {
 		return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageEncoding, marshalErr.Error())

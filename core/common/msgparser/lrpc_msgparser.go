@@ -3,10 +3,12 @@ package msgparser
 import (
 	"errors"
 	"fmt"
+	"io"
+
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/container"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
 	mux2 "github.com/nyan233/littlerpc/core/protocol/message/mux"
-	"io"
 )
 
 type muxAssemblyKey struct {
@@ -16,7 +18,7 @@ type muxAssemblyKey struct {
 
 type muxAssemblyBuffer struct {
 	PayloadLength uint32
-	RawBytes      []byte
+	RawBytes      *container.Slice[byte]
 }
 
 // TODO: 取消不必要的锁, 流数据都是顺序到来的, 锁没必要
@@ -276,6 +278,10 @@ func (h *lRPCTrait) ResetScan() {
 }
 
 func (h *lRPCTrait) deleteMuxAssemblyBuffer(key muxAssemblyKey) {
+	assembly := h.muxAssemblies[key]
+	if assembly.RawBytes != nil {
+		sharedpool.PutBytes(assembly.RawBytes)
+	}
 	h.muxAssemblies[key] = muxAssemblyBuffer{}
 	delete(h.muxAssemblies, key)
 }
@@ -289,17 +295,20 @@ func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMe
 	key := muxAssemblyKey{StreamId: block.GetStreamId(), MsgId: block.GetMsgId()}
 	assembly, ok := h.muxAssemblies[key]
 	if !ok {
-		assembly.RawBytes = make([]byte, 0, block.GetPayloadLength())
+		assembly.RawBytes = sharedpool.GetBytes()
+		assembly.RawBytes.Reset()
+		// 让重组表立即持有 Buffer 所有权, 单 Block 完成或解析失败时也能归还到池中。
+		h.muxAssemblies[key] = assembly
 	}
-	assembly.RawBytes = append(assembly.RawBytes, block.GetPayloads()...)
+	assembly.RawBytes.Append(block.GetPayloads())
 
 	if assembly.PayloadLength == 0 {
-		if len(assembly.RawBytes) < message2.BaseLen {
+		if assembly.RawBytes.Len() < message2.BaseLen {
 			h.muxAssemblies[key] = assembly
 			return nil
 		}
 		var header message2.Message
-		if err := message2.UnmarshalFromMux(assembly.RawBytes, &header); err != nil {
+		if err := message2.UnmarshalFromMux(*assembly.RawBytes, &header); err != nil {
 			h.deleteMuxAssemblyBuffer(key)
 			return err
 		}
@@ -308,9 +317,17 @@ func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMe
 			h.deleteMuxAssemblyBuffer(key)
 			return fmt.Errorf("invalid mux message length: %d", assembly.PayloadLength)
 		}
+		if assembly.RawBytes.Cap() < int(assembly.PayloadLength) {
+			oldBuffer := assembly.RawBytes
+			grown := make(container.Slice[byte], oldBuffer.Len(), assembly.PayloadLength)
+			copy(grown, *oldBuffer)
+			assembly.RawBytes = &grown
+			sharedpool.PutBytes(oldBuffer)
+			h.muxAssemblies[key] = assembly
+		}
 	}
 
-	switch received := uint32(len(assembly.RawBytes)); {
+	switch received := uint32(assembly.RawBytes.Len()); {
 	case received < assembly.PayloadLength:
 		h.muxAssemblies[key] = assembly
 		return nil
@@ -321,7 +338,7 @@ func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMe
 
 	msg := h.allocTor.AllocMessage()
 	msg.Reset()
-	if err := message2.Unmarshal(assembly.RawBytes, msg); err != nil {
+	if err := message2.Unmarshal(*assembly.RawBytes, msg); err != nil {
 		h.allocTor.FreeMessage(msg)
 		h.deleteMuxAssemblyBuffer(key)
 		return err

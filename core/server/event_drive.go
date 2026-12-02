@@ -106,7 +106,7 @@ func (s *Server) onOpen(conn transport.ConnAdapter) {
 	cfg := s.config.Load()
 	desc := &connSourceDesc{}
 	desc.Parser = cfg.ParserFactory(
-		msgparser2.NewDefaultAllocator(s.pool.TakeMessagePool()),
+		msgparser2.NewDefaultAllocator(),
 		uint32(s.config.Load().ReadBufferSize),
 	)
 	desc.Writer = cfg.WriterFactory()

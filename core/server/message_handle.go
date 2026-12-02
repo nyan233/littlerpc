@@ -6,6 +6,7 @@ import (
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/inters"
 	"github.com/nyan233/littlerpc/core/common/metadata"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	metaDataUtil "github.com/nyan233/littlerpc/core/common/utils/metadata"
 	error2 "github.com/nyan233/littlerpc/core/protocol/error"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
@@ -128,12 +129,11 @@ func (s *Server) callHandleUnit(msgOpt *messageOpt) {
 	msgId := msgOpt.Message.GetMsgId()
 	msgOpt.Free()
 
-	messageBuffer := s.pool.TakeMessagePool()
-	msg := messageBuffer.Get().(*message2.Message)
+	msg := sharedpool.GetMessage()
 	msg.Reset()
 	defer func() {
 		message2.ResetMsg(msg, false, true, true, 1024)
-		messageBuffer.Put(msg)
+		sharedpool.PutMessage(msg)
 		msgOpt.FreePluginCtx()
 	}()
 	callResult, cErr := s.handleCall(msgOpt.Service, msgOpt.CallArgs)
@@ -170,15 +170,14 @@ func (s *Server) hijackCall(msgOpt *messageOpt) {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)
 		return
 	}
-	localPool := s.pool.TakeMessagePool()
-	replyMsg := localPool.Get().(*message2.Message)
+	replyMsg := sharedpool.GetMessage()
 	replyMsg.Reset()
 	stub := &Stub{
 		opt:     msgOpt,
 		reply:   replyMsg,
 		Context: ctx,
 	}
-	defer localPool.Put(replyMsg)
+	defer sharedpool.PutMessage(replyMsg)
 	err = s.handleCallOnHijack(msgOpt.Service, stub)
 	if err != nil {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)

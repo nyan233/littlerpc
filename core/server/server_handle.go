@@ -2,6 +2,7 @@ package server
 
 import (
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/common/utils/debug"
 	"github.com/nyan233/littlerpc/core/middle/packer"
@@ -24,7 +25,6 @@ func (s *Server) encodeAndSendMsg(msgOpt *messageOpt, msg *message.Message, befo
 		Message: msg,
 		Conn:    msgOpt.Conn,
 		Encoder: msgOpt.Packer,
-		Pool:    s.pool.TakeBytesPool(),
 		OnDebug: debug.MessageDebug(s.logger, s.config.Load().Debug),
 		EHandle: s.eHandle,
 	}, msgOpt.Header)
@@ -37,7 +37,6 @@ func (s *Server) encodeAndSendMsg(msgOpt *messageOpt, msg *message.Message, befo
 // Update: LittleRpc现在的错误返回统一使用NoMux类型的消息
 // writer == nil时从msgwriter选择一个Writer, 默认选择NoMux Write
 func (s *Server) handleError(conn transport.ConnAdapter, writer msgwriter.Writer, msgId uint64, errNo error2.LErrorDesc) {
-	bytesBuffer := s.pool.TakeBytesPool()
 	cfg := s.config.Load()
 	if writer == nil {
 		writer = cfg.WriterFactory()
@@ -50,7 +49,9 @@ func (s *Server) handleError(conn transport.ConnAdapter, writer msgwriter.Writer
 	default:
 		s.logger.Warn("LRPC: trigger connection error: %v", errNo)
 	}
-	msg := message.New()
+	msg := sharedpool.GetMessage()
+	msg.Reset()
+	defer sharedpool.PutMessage(msg)
 	msg.SetMsgType(message.Return)
 	msg.SetMsgId(msgId)
 	msg.MetaData.Store(message.ErrorCode, strconv.Itoa(errNo.Code()))
@@ -71,7 +72,6 @@ func (s *Server) handleError(conn transport.ConnAdapter, writer msgwriter.Writer
 		Message:    msg,
 		Conn:       conn,
 		Encoder:    packer.Get("text"),
-		Pool:       bytesBuffer,
 		OnDebug:    debug.MessageDebug(s.logger, cfg.Debug),
 		OnComplete: nil, //TODO: 将某个合适的插件注入
 		EHandle:    s.eHandle,

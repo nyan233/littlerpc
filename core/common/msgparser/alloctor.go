@@ -1,9 +1,9 @@
 package msgparser
 
 import (
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/protocol/message"
-	"sync"
 )
 
 type Allocator interface {
@@ -13,45 +13,33 @@ type Allocator interface {
 	FreeMessage(message *message.Message)
 }
 
-type simpleAllocator struct {
-	MessagePool    *sync.Pool
-	_containerPool *sync.Pool
-}
+type simpleAllocator struct{}
 
-func NewDefaultAllocator(sharedMsgPool *sync.Pool) Allocator {
-	return &simpleAllocator{
-		MessagePool: sharedMsgPool,
-		_containerPool: &sync.Pool{
-			New: func() interface{} {
-				var tmp container.Slice[ParserMessage] = make([]ParserMessage, 0, 4)
-				return tmp
-			},
-		},
-	}
+var (
+	defaultAllocator           = new(simpleAllocator)
+	parserMessageContainerPool = sharedpool.NewContainerPool[ParserMessage](4)
+)
+
+func NewDefaultAllocator() Allocator {
+	return defaultAllocator
 }
 
 func NewAllocTorForUnitTest() Allocator {
-	allocator := NewDefaultAllocator(nil).(*simpleAllocator)
-	allocator.MessagePool = &sync.Pool{
-		New: func() interface{} {
-			return message.New()
-		},
-	}
-	return allocator
+	return defaultAllocator
 }
 
 func (s *simpleAllocator) AllocMessage() *message.Message {
-	return s.MessagePool.Get().(*message.Message)
+	return sharedpool.GetMessage()
 }
 
 func (s *simpleAllocator) FreeMessage(message *message.Message) {
-	s.MessagePool.Put(message)
+	sharedpool.PutMessage(message)
 }
 
 func (s *simpleAllocator) AllocContainer() container.Slice[ParserMessage] {
-	return s._containerPool.Get().(container.Slice[ParserMessage])
+	return *parserMessageContainerPool.Get()
 }
 
 func (s *simpleAllocator) FreeContainer(c container.Slice[ParserMessage]) {
-	s._containerPool.Put(c)
+	parserMessageContainerPool.Put(&c)
 }

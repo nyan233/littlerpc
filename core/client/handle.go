@@ -5,6 +5,7 @@ import (
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
+	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/common/utils/debug"
 	error2 "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
@@ -106,7 +107,6 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 		Message: req,
 		Conn:    cs,
 		Encoder: cc.Packer,
-		Pool:    sharedPool.TakeBytesPool(),
 		OnDebug: debug.MessageDebug(c.logger, false),
 		EHandle: c.eHandle,
 	}, math.MaxUint8)
@@ -131,9 +131,8 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 	readStart:
 		select {
 		case <-cctx.Done():
-			mp := sharedPool.TakeMessagePool()
-			cancelMsg := mp.Get().(*message.Message)
-			defer mp.Put(cancelMsg)
+			cancelMsg := sharedpool.GetMessage()
+			defer sharedpool.PutMessage(cancelMsg)
 			cancelMsg.Reset()
 			cancelMsg.SetMsgType(message.ContextCancel)
 			cancelMsg.SetMsgId(req.GetMsgId())

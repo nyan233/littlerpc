@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
-	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	errno "github.com/nyan233/littlerpc/core/protocol/error"
 	"net"
 	"reflect"
@@ -62,12 +61,10 @@ type Server struct {
 	opts []Option
 	// 用于原子更新
 	config atomic.Pointer[Config]
-	pool   *sharedpool.SharedPool
 }
 
 func New(opts ...Option) *Server {
 	server := new(Server)
-	server.pool = sharedpool.NewSharedPool()
 	applyConfig(server, opts)
 	server.ev = newEvent()
 	server.services = container.NewRCUMap[string, *metadata.Process](128)
