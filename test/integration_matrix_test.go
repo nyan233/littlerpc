@@ -1,0 +1,423 @@
+package main
+
+import (
+	"bytes"
+	"fmt"
+	"net"
+	"os"
+	"path/filepath"
+	"runtime"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nyan233/littlerpc/core/client"
+	context2 "github.com/nyan233/littlerpc/core/common/context"
+	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/middle/ns"
+	server2 "github.com/nyan233/littlerpc/core/server"
+)
+
+const (
+	integrationServiceName = "IntegrationMatrix"
+	integrationCallTimeout = 3 * time.Second
+)
+
+type integrationMatrixService struct{}
+
+func (s *integrationMatrixService) Echo(_ *context2.Context, value string) (string, error) {
+	return value, nil
+}
+
+func (s *integrationMatrixService) EchoBytes(_ *context2.Context, value []byte) ([]byte, error) {
+	return value, nil
+}
+
+func (s *integrationMatrixService) Add(_ *context2.Context, a, b int64) (int64, error) {
+	return a + b, nil
+}
+
+func TestIntegrationTransportMatrix(t *testing.T) {
+	transports := []struct {
+		name    string
+		network string
+		unix    bool
+	}{
+		{name: "nbio_tcp", network: "nbio_tcp"},
+		{name: "std_tcp", network: "std_tcp"},
+		{name: "nbio_unix", network: "nbio_unix", unix: true},
+	}
+
+	modes := []struct {
+		name   string
+		option client.Option
+	}{
+		{name: "no-mux", option: client.WithNoMuxWriter()},
+		{name: "mux", option: client.WithMuxWriter()},
+	}
+
+	for _, transport := range transports {
+		transport := transport
+		for _, mode := range modes {
+			mode := mode
+			t.Run(transport.name+"/"+mode.name, func(t *testing.T) {
+				if transport.unix && runtime.GOOS == "windows" {
+					t.Skip("Unix domain sockets are unavailable on Windows")
+				}
+				address := integrationTCPAddress(t)
+				if transport.unix {
+					address = filepath.Join(t.TempDir(), "littlerpc.sock")
+				}
+				startIntegrationServer(t, transport.network, address)
+				exerciseIntegrationProtocol(t, transport.network, address, mode.option)
+			})
+		}
+	}
+}
+
+func TestIntegrationGzip(t *testing.T) {
+	modes := []struct {
+		name   string
+		option client.Option
+	}{
+		{name: "no-mux", option: client.WithNoMuxWriter()},
+		{name: "mux", option: client.WithMuxWriter()},
+	}
+
+	for _, mode := range modes {
+		mode := mode
+		t.Run(mode.name, func(t *testing.T) {
+			address := integrationTCPAddress(t)
+			startIntegrationServer(t, "nbio_tcp", address)
+			exerciseIntegrationProtocol(
+				t,
+				"nbio_tcp",
+				address,
+				mode.option,
+				client.WithPacker("gzip"),
+			)
+
+			c := newIntegrationClient(
+				t,
+				"nbio_tcp",
+				address,
+				mode.option,
+				client.WithPacker("gzip"),
+			)
+			assertIntegrationBytesEcho(t, c, integrationIncompressibleBytes(32<<10))
+		})
+	}
+}
+
+func TestIntegrationMuxFragmentBoundary(t *testing.T) {
+	address := integrationTCPAddress(t)
+	startIntegrationServer(t, "nbio_tcp", address)
+
+	cases := []struct {
+		name string
+		size int
+	}{
+		{name: "single-block", size: 800},
+		{name: "multi-block", size: 1600},
+	}
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			c := newIntegrationClient(t, "nbio_tcp", address, client.WithMuxWriter())
+			assertIntegrationLargeEcho(t, c, strings.Repeat("m", tc.size))
+		})
+	}
+}
+
+func TestIntegrationJSONRPC2(t *testing.T) {
+	address := integrationTCPAddress(t)
+	startIntegrationServer(t, "nbio_tcp", address)
+	c := newIntegrationClient(
+		t,
+		"nbio_tcp",
+		address,
+		client.WithJsonRpc2Writer(),
+	)
+
+	assertIntegrationEcho(t, c, "json-rpc2")
+	assertIntegrationAdd(t, c, 21, 21, 42)
+
+	cLarge := newIntegrationClient(
+		t,
+		"nbio_tcp",
+		address,
+		client.WithJsonRpc2Writer(),
+	)
+	large := strings.Repeat("json-rpc2-large-payload-", 2048)
+	assertIntegrationLargeEcho(t, cLarge, large)
+
+	cConcurrent := newIntegrationClient(
+		t,
+		"nbio_tcp",
+		address,
+		client.WithJsonRpc2Writer(),
+	)
+	assertIntegrationConcurrentEcho(t, cConcurrent)
+}
+
+func exerciseIntegrationProtocol(
+	t *testing.T,
+	network string,
+	address string,
+	options ...client.Option,
+) {
+	t.Helper()
+
+	c := newIntegrationClient(t, network, address, options...)
+	assertIntegrationEcho(t, c, "small request")
+	assertIntegrationAdd(t, c, 20, 22, 42)
+
+	cLarge := newIntegrationClient(t, network, address, options...)
+	large := bytes.Repeat([]byte("0123456789abcdef"), 4096)
+	assertIntegrationBytesEcho(t, cLarge, large)
+
+	cConcurrent := newIntegrationClient(t, network, address, options...)
+	assertIntegrationConcurrentEcho(t, cConcurrent)
+}
+
+func assertIntegrationEcho(t *testing.T, c *client.Client, input string) {
+	t.Helper()
+
+	ctx := context2.Background()
+	var result string
+	if err := requestWithTimeout(c, integrationServiceName+".Echo", 2, ctx, input, &result); err != nil {
+		t.Errorf("Echo failed: %v", err)
+		return
+	}
+	if result != input {
+		t.Errorf("Echo returned %q, want %q", result, input)
+	}
+}
+
+func assertIntegrationLargeEcho(t *testing.T, c *client.Client, input string) {
+	t.Helper()
+
+	ctx := context2.Background()
+	var result string
+	if err := requestWithTimeout(c, integrationServiceName+".Echo", 2, ctx, input, &result); err != nil {
+		t.Errorf("large Echo failed: %v", err)
+		return
+	}
+	if result != input {
+		t.Errorf("large Echo returned %d bytes, want %d", len(result), len(input))
+	}
+}
+
+func assertIntegrationBytesEcho(t *testing.T, c *client.Client, input []byte) {
+	t.Helper()
+
+	ctx := context2.Background()
+	var result []byte
+	if err := requestWithTimeout(c, integrationServiceName+".EchoBytes", 2, ctx, input, &result); err != nil {
+		t.Errorf("EchoBytes failed: %v", err)
+		return
+	}
+	if !bytes.Equal(result, input) {
+		t.Errorf("EchoBytes returned %d bytes, want %d", len(result), len(input))
+	}
+}
+
+func assertIntegrationAdd(t *testing.T, c *client.Client, a, b, want int64) {
+	t.Helper()
+
+	ctx := context2.Background()
+	var result int64
+	if err := requestWithTimeout(c, integrationServiceName+".Add", 3, ctx, a, b, &result); err != nil {
+		t.Errorf("Add failed: %v", err)
+		return
+	}
+	if result != want {
+		t.Errorf("Add returned %d, want %d", result, want)
+	}
+}
+
+func assertIntegrationConcurrentEcho(t *testing.T, c *client.Client) {
+	t.Helper()
+
+	const (
+		workers     = 6
+		callsPerJob = 2
+	)
+
+	var wg sync.WaitGroup
+	errCh := make(chan error, workers*callsPerJob)
+	for worker := 0; worker < workers; worker++ {
+		worker := worker
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for call := 0; call < callsPerJob; call++ {
+				input := fmt.Sprintf("worker-%02d/call-%02d/", worker, call) +
+					strings.Repeat(strconv.Itoa(worker), 256)
+				ctx := context2.Background()
+				var result string
+				err := requestWithTimeout(
+					c,
+					integrationServiceName+".Echo",
+					2,
+					ctx,
+					input,
+					&result,
+				)
+				if err != nil {
+					errCh <- fmt.Errorf("worker %d call %d failed: %w", worker, call, err)
+					continue
+				}
+				if result != input {
+					errCh <- fmt.Errorf(
+						"worker %d call %d received mismatched result: got %d bytes, want %d",
+						worker,
+						call,
+						len(result),
+						len(input),
+					)
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errCh)
+
+	for err := range errCh {
+		t.Error(err)
+	}
+}
+
+func requestWithTimeout(c *client.Client, service string, requestCount int, args ...interface{}) error {
+	done := make(chan error, 1)
+	go func() {
+		done <- c.Request2(service, nil, requestCount, args...)
+	}()
+
+	select {
+	case err := <-done:
+		return err
+	case <-time.After(integrationCallTimeout):
+		return fmt.Errorf("%s timed out after %s", service, integrationCallTimeout)
+	}
+}
+
+func integrationIncompressibleBytes(size int) []byte {
+	result := make([]byte, size)
+	var state uint64 = 0x9e3779b97f4a7c15
+	for i := range result {
+		state = state*6364136223846793005 + 1442695040888963407
+		result[i] = byte(state >> 56)
+	}
+	return result
+}
+
+func startIntegrationServer(t *testing.T, network, address string) {
+	t.Helper()
+
+	s := server2.New(
+		server2.WithNetwork(network),
+		server2.WithAddressServer(address),
+		server2.WithLogger(logger.NilLogger{}),
+		server2.WithOpenLogger(false),
+	)
+	if err := s.RegisterClass(integrationServiceName, new(integrationMatrixService), nil); err != nil {
+		t.Fatalf("register integration service: %v", err)
+	}
+
+	serviceDone := make(chan error, 1)
+	go func() {
+		serviceDone <- s.Service()
+	}()
+	waitForIntegrationServer(t, network, address)
+
+	t.Cleanup(func() {
+		if err := s.Stop(); err != nil {
+			t.Logf("stop integration server: %v", err)
+		}
+		select {
+		case err := <-serviceDone:
+			if err != nil {
+				t.Logf("integration server exited with error: %v", err)
+			}
+		case <-time.After(integrationCallTimeout):
+			t.Errorf("integration server did not stop within %s", integrationCallTimeout)
+		}
+	})
+}
+
+func newIntegrationClient(
+	t *testing.T,
+	network string,
+	address string,
+	options ...client.Option,
+) *client.Client {
+	t.Helper()
+
+	baseOptions := []client.Option{
+		client.WithNetWork(network),
+		client.WithNsStorage(ns.NewFixedStorage([]string{address})),
+		client.WithMuxConnectionNumber(8),
+		client.WithCustomLogger(logger.NilLogger{}),
+	}
+	c, err := client.New(append(baseOptions, options...)...)
+	if err != nil {
+		t.Fatalf("create integration client: %v", err)
+	}
+	t.Cleanup(func() {
+		closed := make(chan error, 1)
+		go func() {
+			closed <- c.Close()
+		}()
+		select {
+		case err := <-closed:
+			if err != nil && !strings.Contains(err.Error(), "already closed") {
+				t.Logf("close integration client: %v", err)
+			}
+		case <-time.After(2 * time.Second):
+			t.Logf("close integration client timed out")
+		}
+	})
+	return c
+}
+
+func integrationTCPAddress(t *testing.T) string {
+	t.Helper()
+
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("reserve TCP address: %v", err)
+	}
+	address := listener.Addr().String()
+	if err := listener.Close(); err != nil {
+		t.Fatalf("release reserved TCP address: %v", err)
+	}
+	return address
+}
+
+func waitForIntegrationServer(t *testing.T, network, address string) {
+	t.Helper()
+
+	socketNetwork := "tcp"
+	if strings.Contains(network, "unix") {
+		socketNetwork = "unix"
+		if runtime.GOOS == "windows" {
+			if err := os.Remove(address); err != nil && !os.IsNotExist(err) {
+				t.Logf("remove stale Unix socket: %v", err)
+			}
+		}
+	}
+
+	deadline := time.Now().Add(integrationCallTimeout)
+	for time.Now().Before(deadline) {
+		conn, err := net.DialTimeout(socketNetwork, address, 200*time.Millisecond)
+		if err == nil {
+			_ = conn.Close()
+			return
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	t.Fatalf("integration server %s/%s did not become ready within %s", network, address, integrationCallTimeout)
+}

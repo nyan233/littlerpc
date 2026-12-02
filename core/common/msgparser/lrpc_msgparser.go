@@ -5,11 +5,22 @@ import (
 	"fmt"
 	"github.com/nyan233/littlerpc/core/container"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
+	mux2 "github.com/nyan233/littlerpc/core/protocol/message/mux"
 	"io"
 )
 
 type readyBuffer struct {
 	MsgId         uint64
+	PayloadLength uint32
+	RawBytes      []byte
+}
+
+type muxAssemblyKey struct {
+	StreamId uint32
+	MsgId    uint64
+}
+
+type muxAssemblyBuffer struct {
 	PayloadLength uint32
 	RawBytes      []byte
 }
@@ -39,6 +50,8 @@ type lRPCTrait struct {
 	msgBaseLen int
 	// 用于存储未完成的消息, 用于mux
 	noReadyBuffer map[uint64]readyBuffer
+	// Mux Block按StreamId/MsgId重组, 内层LRPC Header只在首段解析一次
+	muxAssemblyBuffer map[muxAssemblyKey]muxAssemblyBuffer
 	// 存储半包数据的缓冲区, 只有在读完了一个完整的payload的消息的数据包
 	// 才会被直接提升到noReadyBuffer中, noMux类型的数据包则不会被提升到
 	// noReadyBuffer中, 将完整的消息读取完毕后直接触发onComplete
@@ -52,11 +65,12 @@ func NewLRPCTrait(allocTor Allocator, bufSize uint32) Parser {
 		bufSize = DefaultBufferSize
 	}
 	return &lRPCTrait{
-		allocTor:      allocTor,
-		clickInterval: 1,
-		state:         _ScanInit,
-		noReadyBuffer: make(map[uint64]readyBuffer, 16),
-		halfBuffer:    make([]byte, 0, bufSize),
+		allocTor:          allocTor,
+		clickInterval:     1,
+		state:             _ScanInit,
+		noReadyBuffer:     make(map[uint64]readyBuffer, 16),
+		muxAssemblyBuffer: make(map[muxAssemblyKey]muxAssemblyBuffer, 16),
+		halfBuffer:        make([]byte, 0, bufSize),
 	}
 }
 
@@ -228,6 +242,15 @@ func (h *lRPCTrait) handleScanParse2(allMsg *container.Slice[ParserMessage]) (ne
 	h.linePtr += interval
 	h.endOffset += interval
 	h.clickInterval = 0
+	if _, ok := h.handler.(*muxHandler); ok {
+		err = h.handleMuxBlock(h.halfBuffer[h.startOffset:h.endOffset], allMsg)
+		if err != nil {
+			return false, err
+		}
+		h.ResetScan()
+		h.startOffset = h.endOffset
+		return true, nil
+	}
 	msg := h.allocTor.AllocMessage()
 	msg.Reset()
 	action, err := h.handler.Unmarshal(h.halfBuffer[h.startOffset:h.endOffset], msg)
@@ -256,6 +279,9 @@ func (h *lRPCTrait) FreeContainer(c []ParserMessage) {
 
 func (h *lRPCTrait) Reset() {
 	h.ResetScan()
+	for key := range h.muxAssemblyBuffer {
+		h.deleteMuxAssemblyBuffer(key)
+	}
 }
 
 func (h *lRPCTrait) ResetScan() {
@@ -268,6 +294,65 @@ func (h *lRPCTrait) deleteNoReadyBuffer(msgId uint64) {
 	// 置空/删除Map Key让内存得以回收
 	h.noReadyBuffer[msgId] = readyBuffer{}
 	delete(h.noReadyBuffer, msgId)
+}
+
+func (h *lRPCTrait) deleteMuxAssemblyBuffer(key muxAssemblyKey) {
+	h.muxAssemblyBuffer[key] = muxAssemblyBuffer{}
+	delete(h.muxAssemblyBuffer, key)
+}
+
+func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMessage]) error {
+	var block mux2.Block
+	if err := mux2.Unmarshal(data, &block); err != nil {
+		return err
+	}
+
+	key := muxAssemblyKey{StreamId: block.GetStreamId(), MsgId: block.GetMsgId()}
+	assembly, ok := h.muxAssemblyBuffer[key]
+	if !ok {
+		assembly.RawBytes = make([]byte, 0, block.GetPayloadLength())
+	}
+	assembly.RawBytes = append(assembly.RawBytes, block.GetPayloads()...)
+
+	if assembly.PayloadLength == 0 {
+		if len(assembly.RawBytes) < message2.BaseLen {
+			h.muxAssemblyBuffer[key] = assembly
+			return nil
+		}
+		var header message2.Message
+		if err := message2.UnmarshalFromMux(assembly.RawBytes, &header); err != nil {
+			h.deleteMuxAssemblyBuffer(key)
+			return err
+		}
+		assembly.PayloadLength = header.Length()
+		if assembly.PayloadLength < message2.BaseLen {
+			h.deleteMuxAssemblyBuffer(key)
+			return fmt.Errorf("invalid mux message length: %d", assembly.PayloadLength)
+		}
+	}
+
+	switch received := uint32(len(assembly.RawBytes)); {
+	case received < assembly.PayloadLength:
+		h.muxAssemblyBuffer[key] = assembly
+		return nil
+	case received > assembly.PayloadLength:
+		h.deleteMuxAssemblyBuffer(key)
+		return fmt.Errorf("mux message length overflow: got %d, want %d", received, assembly.PayloadLength)
+	}
+
+	msg := h.allocTor.AllocMessage()
+	msg.Reset()
+	if err := message2.Unmarshal(assembly.RawBytes, msg); err != nil {
+		h.allocTor.FreeMessage(msg)
+		h.deleteMuxAssemblyBuffer(key)
+		return err
+	}
+	h.deleteMuxAssemblyBuffer(key)
+	*allMsg = append(*allMsg, ParserMessage{
+		Message: msg,
+		Header:  mux2.Enabled,
+	})
+	return nil
 }
 
 func (h *lRPCTrait) handleAction(action Action, buf container.ByteSlice, msg *message2.Message, allMsg *container.Slice[ParserMessage], readData []byte) error {
