@@ -1,16 +1,11 @@
 package convert
 
-import (
-	"reflect"
-	"unsafe"
-)
+import "unsafe"
 
-func StringToBytes(str string) (p []byte) {
-	return *(*[]byte)(unsafe.Pointer(&reflect.SliceHeader{
-		Data: *(*uintptr)(unsafe.Pointer(&str)),
-		Len:  len(str),
-		Cap:  len(str),
-	}))
+// StringToBytes returns a read-only view of str.
+func StringToBytes(str string) []byte {
+	data := *(**byte)(unsafe.Pointer(&str))
+	return unsafe.Slice(data, len(str))
 }
 
 func BytesToString(p []byte) string {

@@ -1,6 +1,7 @@
 package client
 
 import (
+	"context"
 	"fmt"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
@@ -107,6 +108,29 @@ func (c *Client) Request2(service string, opts []CallOption, reqCount int, args 
 			panic(fmt.Sprintf("rsp %d type is not pointer", idx))
 		}
 	}
+	return c.request(service, opts, reqList, rspList, nil)
+}
+
+// RawCall decodes the response values without requiring their types or count.
+// The first argument may be an RPC context or a standard Go context.
+func (c *Client) RawCall(service string, opts []CallOption, args ...interface{}) ([]interface{}, error) {
+	ctx := context2.Background()
+	if len(args) > 0 {
+		switch first := args[0].(type) {
+		case *context2.Context:
+			ctx = first
+			args = args[1:]
+		case context.Context:
+			ctx = context2.NewContext(first)
+			args = args[1:]
+		}
+	}
+	var replies []interface{}
+	err := c.request(service, opts, append([]interface{}{ctx}, args...), nil, &replies)
+	return replies, err
+}
+
+func (c *Client) request(service string, opts []CallOption, reqList, rspList []interface{}, rawResponse *[]interface{}) error {
 	var (
 		cc = &callConfig{
 			Writer: c.cfg.Writer,
@@ -132,7 +156,7 @@ func (c *Client) Request2(service string, opts []CallOption, reqCount int, args 
 	if err != nil {
 		return err
 	}
-	return c.doRequest(service, cs, cc, reqList, rspList)
+	return c.doRequest(service, cs, cc, reqList, rspList, rawResponse)
 }
 
 // Post 单请求/响应风格的API
@@ -166,10 +190,10 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 	if err != nil {
 		return err
 	}
-	return c.doRequest(service, cs, cc, []interface{}{ctx, req}, []interface{}{rsp})
+	return c.doRequest(service, cs, cc, []interface{}{ctx, req}, []interface{}{rsp}, nil)
 }
 
-func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqList, rspList []interface{}) (err error2.LErrorDesc) {
+func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqList, rspList []interface{}, rawResponse *[]interface{}) (err error2.LErrorDesc) {
 	writeMsg := sharedpool.GetMessage()
 	defer sharedpool.PutMessage(writeMsg)
 	writeMsg.Reset()
@@ -201,10 +225,14 @@ func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqLi
 		writeMsg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
 	}
 	err = c.sendMessage(cs, cc, pCtx, cctx, writeMsg, func(rsp *message.Message) {
-		returnErr = c.processRsp(cs, cc, rsp, rspList)
+		if rawResponse != nil {
+			rspList, returnErr = c.processRawResponse(cc, rsp)
+			*rawResponse = rspList
+			return
+		}
+		returnErr = c.processRsp(cc, rsp, rspList)
 	})
-	// 插件错误中断后续的处理
-	if err != nil && (err.Code() == errorhandler.ErrPlugin.Code()) {
+	if err != nil {
 		return err
 	}
 	if err = c.pluginManager.AfterReceive4C(pCtx, rspList, returnErr); err != nil {

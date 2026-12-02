@@ -68,13 +68,23 @@ func TestIntegrationTransportMatrix(t *testing.T) {
 				}
 				address := integrationTCPAddress(t)
 				if transport.unix {
-					address = filepath.Join(t.TempDir(), "littlerpc.sock")
+					address = integrationUnixAddress(t)
 				}
 				startIntegrationServer(t, transport.network, address)
 				exerciseIntegrationProtocol(t, transport.network, address, mode.option)
 			})
 		}
 	}
+}
+
+func integrationUnixAddress(t *testing.T) string {
+	t.Helper()
+	dir, err := os.MkdirTemp("", "lrpc-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	return filepath.Join(dir, "rpc.sock")
 }
 
 func TestIntegrationGzip(t *testing.T) {
@@ -142,6 +152,10 @@ func TestIntegrationJSONRPC2(t *testing.T) {
 	)
 
 	assertIntegrationEcho(t, c, "json-rpc2")
+	replies, err := c.RawCall(integrationServiceName+".Add", nil, context2.Background(), 19, 23)
+	if err != nil || len(replies) != 1 || replies[0] != float64(42) {
+		t.Fatalf("RawCall Add = %v, %v, want [42], nil", replies, err)
+	}
 	assertIntegrationAdd(t, c, 21, 21, 42)
 
 	cLarge := newIntegrationClient(

@@ -49,9 +49,9 @@ func (nc *NilConn) SetWriteDeadline(t time.Time) error {
 }
 
 func (nc *NilConn) SetSource(s interface{}) {
-	return
+	nc.source = s
 }
 
 func (nc *NilConn) Source() interface{} {
-	return nil
+	return nc.source
 }

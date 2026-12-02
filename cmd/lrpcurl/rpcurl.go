@@ -7,6 +7,7 @@ import (
 	"github.com/nyan233/littlerpc/cmd/lrpcurl/proxy"
 	"github.com/nyan233/littlerpc/core/client"
 	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/server"
 	"github.com/nyan233/littlerpc/core/utils/convert"
 	flag "github.com/spf13/pflag"
@@ -61,15 +62,8 @@ func main() {
 	logger.SetOpenLogger(false)
 	c := dial()
 	defer c.Close()
-	ctx, cancel := context.WithCancel(context.Background())
-	channel := make(chan os.Signal)
-	signal.Notify(channel, syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM)
-	go func() {
-		select {
-		case <-channel:
-			cancel()
-		}
-	}()
+	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGHUP, syscall.SIGQUIT, syscall.SIGTERM)
+	defer cancel()
 	parserOption(ctx, proxy.NewLittleRpcReflection(c), c)
 }
 
@@ -106,7 +100,7 @@ func dial() *client.Client {
 		client.WithMuxConnection(false),
 		client.WithProtocol("std_tcp"),
 		client.WithStackTrace(),
-		client.WithAddress(*serverAddr),
+		client.WithNsStorage(ns.NewFixedStorage([]string{*serverAddr})),
 	)
 	*call = strings.TrimPrefix(*call, "\xef\xbb\xbf")
 	if err != nil {

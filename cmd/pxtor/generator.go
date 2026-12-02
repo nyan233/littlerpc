@@ -13,7 +13,7 @@ import (
 	"go/token"
 	"math/rand"
 	"os"
-	"path"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"text/template"
@@ -79,7 +79,7 @@ func genCode() {
 	usageImportNameAndPath := make(map[string]string)
 	ignoreSetup := ignoreSetup(pkgDir.Files, *receiver)
 	for k, v := range pkgDir.Files {
-		rawFile, err := os.Open(path.Dir(*dir) + "/" + k)
+		rawFile, err := os.Open(k)
 		if err != nil {
 			panic(interface{}(err))
 		}
@@ -89,6 +89,7 @@ func genCode() {
 			}
 			return false
 		}, ignoreSetup)
+		_ = rawFile.Close()
 		funcStrs = append(funcStrs, tmp...)
 	}
 	fileBuffer.WriteString(createBeforeCode(pkgName, recvName, *sourceName, funcStrs, usageImportNameAndPath))
@@ -103,16 +104,8 @@ func genCode() {
 	if err != nil {
 		panic(err)
 	}
-	file, err := os.OpenFile(*dir+"/"+*outName, os.O_CREATE|os.O_RDWR|os.O_TRUNC, 0755)
-	if err != nil {
+	if err := os.WriteFile(filepath.Join(*dir, *outName), fmtBytes, 0644); err != nil {
 		panic(interface{}(err))
-	}
-	writeN, err := file.Write(fmtBytes)
-	if err != nil {
-		panic(interface{}(err))
-	}
-	if writeN != len(fmtBytes) {
-		panic(interface{}(errors.New("write format bytes no equal")))
 	}
 }
 

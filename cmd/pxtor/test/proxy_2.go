@@ -1,6 +1,6 @@
 package test
 
-import "context"
+import "github.com/nyan233/littlerpc/core/common/context"
 
 func (p *Test) Proxy2(ctx *context.Context, s1 string, s2 int) (r1 *Test, r2, r3 int64, err error) {
 	return nil, 0, 0, nil

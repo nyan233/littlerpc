@@ -61,11 +61,11 @@ func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uin
 
 func (lc *connSource) BindNotifyChannel(msgId uint64, channel chan Complete) bool {
 	lc.mu.Lock()
+	defer lc.mu.Unlock()
 	if lc.notifySet == nil || lc.isHalfClosed() {
 		return false
 	}
 	lc.notifySet[msgId] = channel
-	lc.mu.Unlock()
 	return true
 }
 

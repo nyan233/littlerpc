@@ -118,16 +118,16 @@ func (l *Logger) printLog(ctx *context2.Context, msg *message.Message, err perro
 	case msgSize/uint32(GB) < 1024:
 		size = fmt.Sprintf("%.3fGB", float64(msgSize)/GB)
 	}
-	var msgType string
+	var msgName string
 	switch ctx.Value(msgType).(uint8) {
 	case message.Call:
-		msgType = "Call"
+		msgName = "Call"
 	case message.Ping:
-		msgType = "Keep-Alive"
+		msgName = "Keep-Alive"
 	case message.ContextCancel:
-		msgType = "Context-Cancel"
+		msgName = "Context-Cancel"
 	default:
-		msgType = "Unknown"
+		msgName = "Unknown"
 	}
 	_, wErr := fmt.Fprintf(l.w, "[LRPC] | %-10s | %s | %7d | %10s | %10s | %12s | %15s | \"%s\"\n",
 		phase,
@@ -136,7 +136,7 @@ func (l *Logger) printLog(ctx *context2.Context, msg *message.Message, err perro
 		interval,
 		size,
 		strings.Split(ctx.RemoteAddr.String(), ":")[0],
-		msgType,
+		msgName,
 		ctx.ServiceName)
 	if wErr != nil {
 		l.rpcLogger.Warn("logger write data error : %v", wErr)

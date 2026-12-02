@@ -1,10 +1,10 @@
 package server
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	msgparser2 "github.com/nyan233/littlerpc/core/common/msgparser"
@@ -17,7 +17,6 @@ import (
 	"math"
 	"reflect"
 	"testing"
-	"time"
 )
 
 type testObject struct {
@@ -25,21 +24,21 @@ type testObject struct {
 	userId   int
 }
 
-func (t *testObject) SetUserName(ctx context.Context, userName string) error {
+func (t *testObject) SetUserName(ctx *context.Context, userName string) error {
 	t.userName = userName
 	return nil
 }
 
-func (t *testObject) SetUserId(ctx context.Context, userId int) error {
+func (t *testObject) SetUserId(ctx *context.Context, userId int) error {
 	t.userId = userId
 	return nil
 }
 
-func (t *testObject) GetUserId(ctx context.Context) (int, error) {
+func (t *testObject) GetUserId(ctx *context.Context) (int, error) {
 	return t.userId, nil
 }
 
-func (t *testObject) GetUserName(ctx context.Context) (string, error) {
+func (t *testObject) GetUserName(ctx *context.Context) (string, error) {
 	return t.userName, nil
 }
 
@@ -50,16 +49,18 @@ func newTestServer(nilConn transport2.ConnAdapter) (*Server, error) {
 	}
 	sc := new(Config)
 	WithDefaultServer()(sc)
+	sc.DefaultProcessOption.SyncCall = true
 	server.config.Store(sc)
+	server.eHandle = sc.ErrHandler
 	err := server.RegisterClass(ReflectionSource, new(LittleRpcReflection), nil)
 	if err != nil {
 		return nil, err
 	}
 	nilConn.SetSource(&connSourceDesc{
-		Parser: msgparser2.NewLRPCTrait(msgparser2.NewAllocTorForUnitTest(), 4096),
-		Writer: msgwriter.NewLRPCTrait(),
+		Parser:     msgparser2.NewLRPCTrait(msgparser2.NewAllocTorForUnitTest(), 4096),
+		Writer:     msgwriter.NewLRPCTrait(),
+		ctxManager: newContextManager(),
 	})
-	server.eHandle = sc.ErrHandler
 	server.taskPool = pool.NewTaskPool[string](sc.PoolBufferSize, sc.PoolMinSize, sc.PoolMaxSize, nil)
 	server.logger = &testLogger{logger: sc.Logger}
 	server.pManager = &pluginManager{plugins: sc.Plugins}
@@ -104,7 +105,6 @@ func TestOnMessage(t *testing.T) {
 				}
 			}()
 			server.onMessage(nc, bytes)
-			time.Sleep(time.Millisecond * 100)
 			msg.Reset()
 		}()
 	}

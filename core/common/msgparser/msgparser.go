@@ -12,6 +12,7 @@ const (
 	_ScanInit      int = iota // 初始化状态, 扫描到数据包的第1个Byte时
 	_ScanMsgParse1            // 扫描基本信息状态, 扫描到描述数据包的基本信息, 这些信息可以确定数据包的长度/MsgId
 	_ScanMsgParse2            // 扫描完整数据状态, 扫描完整数据包
+	_ScanJSON                 // 扫描 JSON 对象直到外层闭合
 )
 
 const (

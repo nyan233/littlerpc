@@ -86,10 +86,11 @@ func (s *Server) parseMessageAndHandle(c transport.ConnAdapter, data []byte, pre
 		case message.Call:
 			s.messageCall(msgOpt, desc)
 		default:
+			msgID := traitMsg.Message.GetMsgId()
 			// 释放消息, 这一步所有分支内都不可少
 			msgOpt.Free()
 			msgOpt.FreePluginCtx()
-			s.handleError(c, msgOpt.Desc.Writer, traitMsg.Message.GetMsgId(), lerror.LWarpStdError(errorhandler.ErrServer,
+			s.handleError(c, msgOpt.Desc.Writer, msgID, lerror.LWarpStdError(errorhandler.ErrServer,
 				"Unknown Message Call Type", traitMsg.Message.GetMsgType()))
 			continue
 		}

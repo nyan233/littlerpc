@@ -1,7 +1,7 @@
 package server
 
 import (
-	"context"
+	"github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"github.com/nyan233/littlerpc/core/middle/codec"
@@ -33,7 +33,7 @@ type LittleRpcReflection struct {
 	rpcServer *Server
 }
 
-func (l *LittleRpcReflection) MethodTable(ctx context.Context, sourceName string) (*MethodTable, error) {
+func (l *LittleRpcReflection) MethodTable(ctx *context.Context, sourceName string) (*MethodTable, error) {
 	source, ok := l.rpcServer.sources.LoadOk(sourceName)
 	if !ok {
 		return nil, errorhandler.ServiceNotfound
@@ -48,7 +48,7 @@ func (l *LittleRpcReflection) MethodTable(ctx context.Context, sourceName string
 	return mt, nil
 }
 
-func (l *LittleRpcReflection) AllInstance(ctx context.Context) (map[string]string, error) {
+func (l *LittleRpcReflection) AllInstance(ctx *context.Context) (map[string]string, error) {
 	mp := make(map[string]string, 4)
 	l.rpcServer.sources.Range(func(key string, value *metadata.Source) bool {
 		mp[key] = value.InstanceType.Name()
@@ -57,7 +57,7 @@ func (l *LittleRpcReflection) AllInstance(ctx context.Context) (map[string]strin
 	return mp, nil
 }
 
-func (l *LittleRpcReflection) AllCodec(ctx context.Context) ([]string, error) {
+func (l *LittleRpcReflection) AllCodec(ctx *context.Context) ([]string, error) {
 	codecSchemeSet := make([]string, 0, len(codecViewer))
 	for k := range codecViewer {
 		codecSchemeSet = append(codecSchemeSet, k)
@@ -65,7 +65,7 @@ func (l *LittleRpcReflection) AllCodec(ctx context.Context) ([]string, error) {
 	return codecSchemeSet, nil
 }
 
-func (l *LittleRpcReflection) AllPacker(ctx context.Context) ([]string, error) {
+func (l *LittleRpcReflection) AllPacker(ctx *context.Context) ([]string, error) {
 	packerSchemeSet := make([]string, 0, len(packerViewer))
 	for k := range packerViewer {
 		packerSchemeSet = append(packerSchemeSet, k)
@@ -73,7 +73,7 @@ func (l *LittleRpcReflection) AllPacker(ctx context.Context) ([]string, error) {
 	return packerSchemeSet, nil
 }
 
-func (l *LittleRpcReflection) MethodArgumentType(ctx context.Context, serviceName string) ([]ArgumentType, error) {
+func (l *LittleRpcReflection) MethodArgumentType(ctx *context.Context, serviceName string) ([]ArgumentType, error) {
 	service, ok := l.rpcServer.services.LoadOk(serviceName)
 	if !ok {
 		return nil, errorhandler.ServiceNotfound

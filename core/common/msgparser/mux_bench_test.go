@@ -3,6 +3,7 @@ package msgparser
 import (
 	"io"
 	"testing"
+	"time"
 
 	"github.com/nyan233/littlerpc/core/container"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
@@ -40,6 +41,8 @@ func benchmarkParseWire(b *testing.B, wire []byte, messageCount int) {
 	b.SetBytes(int64(len(wire)))
 	b.ReportAllocs()
 	b.ResetTimer()
+	var elapsed time.Duration
+	start := time.Now()
 
 	for i := 0; i < b.N; i++ {
 		messages, err := parser.ParseOnReader(func(dst []byte) (int, error) {
@@ -52,16 +55,18 @@ func benchmarkParseWire(b *testing.B, wire []byte, messageCount int) {
 			b.Fatalf("parsed %d messages, want %d", len(messages), messageCount)
 		}
 
+		elapsed += time.Since(start)
 		b.StopTimer()
 		for _, msg := range messages {
 			parser.FreeMessage(msg.Message)
 		}
 		parser.FreeContainer(messages)
 		b.StartTimer()
+		start = time.Now()
 	}
 
 	b.StopTimer()
-	b.ReportMetric(float64(messageCount)*float64(b.N)/b.Elapsed().Seconds(), "messages/s")
+	b.ReportMetric(float64(messageCount)*float64(b.N)/elapsed.Seconds(), "messages/s")
 }
 
 func buildBenchmarkWire(payloadSize, messageCount int) ([]byte, []byte) {

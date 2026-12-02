@@ -44,6 +44,9 @@ type lRPCTrait struct {
 	muxAssemblies map[muxAssemblyKey]muxAssemblyBuffer
 	// 存储尚未形成完整消息的半包数据
 	halfBuffer container.ByteSlice
+	jsonDepth  int
+	jsonString bool
+	jsonEscape bool
 }
 
 func NewLRPCTrait(allocTor Allocator, bufSize uint32) Parser {
@@ -63,6 +66,9 @@ func NewLRPCTrait(allocTor Allocator, bufSize uint32) Parser {
 
 func (h *lRPCTrait) ParseOnReader(reader func([]byte) (n int, err error)) (msgs []ParserMessage, err error) {
 	currentLen := h.halfBuffer.Len()
+	if h.state == _ScanJSON && currentLen == h.halfBuffer.Cap() {
+		h.halfBuffer = append(h.halfBuffer, 0)[:currentLen]
+	}
 	currentCap := h.halfBuffer.Cap()
 	h.halfBuffer = h.halfBuffer[:currentCap]
 	readN, err := reader(h.halfBuffer[currentLen:currentCap])
@@ -147,6 +153,13 @@ func (h *lRPCTrait) parseFromHalfBuffer() (msgs []ParserMessage, err error) {
 			} else {
 				ableParse = true
 			}
+		case _ScanJSON:
+			next, err := h.handleScanJSON(&allMsg)
+			if err != nil {
+				return nil, err
+			}
+			parseInterrupt = !next
+			ableParse = ableParse || next
 		}
 	}
 	// 最后的数据不满足长度要求则可以搬迁数据, 至少要经过一次完整的解析
@@ -163,10 +176,21 @@ func (h *lRPCTrait) parseFromHalfBuffer() (msgs []ParserMessage, err error) {
 }
 
 func (h *lRPCTrait) handleScanInit(allMsg *container.Slice[ParserMessage]) (err error) {
+	switch h.halfBuffer[h.startOffset] {
+	case ' ', '\t', '\r', '\n':
+		h.startOffset++
+		h.endOffset++
+		h.linePtr++
+		return nil
+	}
 	if handler := GetHandler(h.halfBuffer[h.startOffset]); handler != nil {
 		h.handler = handler
 	} else {
 		return errors.New(fmt.Sprintf("MagicNumber no MessageHandler -> %d", (h.halfBuffer)[0]))
+	}
+	if _, ok := h.handler.(*jsonRpc2Handler); ok {
+		h.state = _ScanJSON
+		return nil
 	}
 	h.state = _ScanMsgParse1
 	opt, baseLen := h.handler.BaseLen()
@@ -196,6 +220,38 @@ func (h *lRPCTrait) handleScanInit(allMsg *container.Slice[ParserMessage]) (err 
 	h.endOffset++
 	h.linePtr++
 	return nil
+}
+
+func (h *lRPCTrait) handleScanJSON(allMsg *container.Slice[ParserMessage]) (bool, error) {
+	for h.linePtr < len(h.halfBuffer) {
+		b := h.halfBuffer[h.linePtr]
+		h.linePtr++
+		if h.jsonString {
+			switch {
+			case h.jsonEscape:
+				h.jsonEscape = false
+			case b == '\\':
+				h.jsonEscape = true
+			case b == '"':
+				h.jsonString = false
+			}
+			continue
+		}
+		switch b {
+		case '"':
+			h.jsonString = true
+		case '{':
+			h.jsonDepth++
+		case '}':
+			h.jsonDepth--
+			if h.jsonDepth == 0 {
+				h.endOffset = h.linePtr
+				h.clickInterval = 0
+				return h.handleScanParse2(allMsg)
+			}
+		}
+	}
+	return false, nil
 }
 
 func (h *lRPCTrait) handleScanParse1(allMsg *container.Slice[ParserMessage]) (next bool, err error) {
@@ -275,6 +331,9 @@ func (h *lRPCTrait) ResetScan() {
 	h.handler = nil
 	h.clickInterval = 1
 	h.state = _ScanInit
+	h.jsonDepth = 0
+	h.jsonString = false
+	h.jsonEscape = false
 }
 
 func (h *lRPCTrait) deleteMuxAssemblyBuffer(key muxAssemblyKey) {

@@ -98,7 +98,13 @@ func (s *Server) messageCall(msgOpt *messageOpt, desc *connSourceDesc) {
 	}
 	callHandler := s.callHandleUnit
 	if msgOpt.Hijack() {
-		callHandler = s.hijackCall
+		var ctx *context2.Context
+		ctx, err = msgOpt.getContext()
+		if err != nil {
+			s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err.(error2.LErrorDesc))
+			return
+		}
+		callHandler = func(opt *messageOpt) { s.hijackCall(opt, ctx) }
 	} else {
 		err = msgOpt.Check()
 		if err != nil {
@@ -162,14 +168,10 @@ func (s *Server) callHandleUnit(msgOpt *messageOpt) {
 	s.reply(msgOpt, msg, msgId, callResult)
 }
 
-func (s *Server) hijackCall(msgOpt *messageOpt) {
+func (s *Server) hijackCall(msgOpt *messageOpt, ctx *context2.Context) {
 	defer msgOpt.Free()
+	defer msgOpt.FreePluginCtx()
 	msgId := msgOpt.Message.GetMsgId()
-	ctx, err := msgOpt.getContext()
-	if err != nil {
-		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)
-		return
-	}
 	replyMsg := sharedpool.GetMessage()
 	replyMsg.Reset()
 	stub := &Stub{
@@ -178,7 +180,7 @@ func (s *Server) hijackCall(msgOpt *messageOpt) {
 		Context: ctx,
 	}
 	defer sharedpool.PutMessage(replyMsg)
-	err = s.handleCallOnHijack(msgOpt.Service, stub)
+	err := s.handleCallOnHijack(msgOpt.Service, stub)
 	if err != nil {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)
 		return

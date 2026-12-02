@@ -10,6 +10,7 @@ import (
 	mux2 "github.com/nyan233/littlerpc/core/protocol/message/mux"
 	"github.com/nyan233/littlerpc/core/utils/random"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 	"github.com/stretchr/testify/suite"
 	"math"
 	"strconv"
@@ -192,6 +193,45 @@ func (f *ParserFullTest) TestJsonRPC2Parser() {
 	assert.Nil(t, err, err)
 	msg, err = parser.Parse(bytes)
 	assert.NotNil(t, err, "input error data but marshal able")
+}
+
+func TestJSONStreamFrames(t *testing.T) {
+	parser := NewLRPCTrait(NewAllocTorForUnitTest(), DefaultBufferSize)
+	request := jsonrpc2.Request{
+		BaseMessage: jsonrpc2.BaseMessage{
+			Version:     jsonrpc2.Version,
+			MessageType: int(message2.Call),
+			Id:          1,
+		},
+		RequestTrait: jsonrpc2.RequestTrait{
+			Method: "Test.Echo",
+			Params: json.RawMessage(`[{"text":"a } \"quote\" and \\ slash"}]`),
+		},
+	}
+	first, err := json.Marshal(request)
+	require.NoError(t, err)
+	request.Id++
+	second, err := json.Marshal(request)
+	require.NoError(t, err)
+	for i := 0; i < len(first)-1; i++ {
+		msgs, err := parser.Parse(first[i : i+1])
+		require.NoError(t, err)
+		require.Empty(t, msgs)
+		parser.FreeContainer(msgs)
+	}
+
+	msgs, err := parser.Parse(append(append([]byte{first[len(first)-1]}, '\n'), second...))
+	require.NoError(t, err)
+	require.Len(t, msgs, 2)
+	for i, msg := range msgs {
+		require.Equal(t, uint64(i+1), msg.Message.GetMsgId())
+		require.Equal(t, jsonrpc2.Header, rune(msg.Header))
+		payloads := msg.Message.PayloadsIterator()
+		require.True(t, payloads.Next())
+		require.Equal(t, string(request.Params[1:len(request.Params)-1]), string(payloads.Take()))
+		parser.FreeMessage(msg.Message)
+	}
+	parser.FreeContainer(msgs)
 }
 
 func TestHandler(t *testing.T) {

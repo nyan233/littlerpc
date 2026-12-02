@@ -26,22 +26,23 @@ func TestTaskPool(t *testing.T) {
 }
 
 func testPool(t *testing.T, pool TaskPool[int64]) {
-	defer pool.Stop()
-	go func() {
-		for {
-			time.Sleep(time.Second * 5)
-			t.Log("Live-Size", pool.LiveSize())
-			t.Log("Buffer-Size", pool.BufSize())
-			t.Log("Success", pool.ExecuteSuccess())
-			t.Log("Error", pool.ExecuteError())
+	t.Helper()
+	t.Cleanup(func() {
+		if err := pool.Stop(); err != nil {
+			t.Error(err)
 		}
-	}()
+	})
+	var tasks sync.WaitGroup
+	tasks.Add(UnitNTask)
 	for i := 0; i < UnitNTask; i++ {
-		_ = pool.Push(int64(i), func() {
-			time.Sleep(time.Second)
-		})
+		if err := pool.Push(int64(i), func() {
+			defer tasks.Done()
+			time.Sleep(SleepTime)
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
-	_ = pool.Stop()
+	tasks.Wait()
 }
 
 func BenchmarkTaskPool(b *testing.B) {

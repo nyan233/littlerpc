@@ -3,10 +3,8 @@ package main
 import (
 	"context"
 	"fmt"
-	"log"
-	"net/http"
-	_ "net/http/pprof"
 	"os"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -104,16 +102,9 @@ func (t *HelloTest) WaitSelectUserHijack(ctx *context2.Context, uid int) (*User,
 }
 
 func TestServerAndClient(t *testing.T) {
-	go func() {
-		log.Println(http.ListenAndServe("127.0.0.1:7878", nil))
-	}()
-	var (
-		addrs = []string{"127.0.0.1:9999"}
-	)
 	// 关闭服务器烦人的日志
 	logger.SetOpenLogger(false)
 	baseServerOpts := []server2.Option{
-		server2.WithAddressServer(addrs...),
 		server2.WithStackTrace(),
 		server2.WithLogger(logger.New(bilog.NewLogger(os.Stdout, bilog.PANIC,
 			bilog.WithLowBuffer(0), bilog.WithTopBuffer(0)))),
@@ -123,7 +114,6 @@ func TestServerAndClient(t *testing.T) {
 		// server2.WithPlugin(pLogger.New(os.Stdout)),
 	}
 	baseClientOpts := []client.Option{
-		client.WithNsStorage(ns.NewFixedStorage(addrs)),
 		client.WithMuxConnectionNumber(16),
 		client.WithStackTrace(),
 	}
@@ -136,7 +126,7 @@ func TestServerAndClient(t *testing.T) {
 	}{
 		{
 			TestName:      "TestLRPCProtocol-%s-NoMux-NonTls",
-			ServerOptions: append(baseServerOpts),
+			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithNoMuxWriter()),
 			CallOptions: map[string][]client.CallOption{
 				"SelectUser": {
@@ -147,7 +137,7 @@ func TestServerAndClient(t *testing.T) {
 		},
 		{
 			TestName:      "TestLRPCProtocol-%s-Mux-NonTls",
-			ServerOptions: append(baseServerOpts),
+			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithMuxWriter()),
 			CallOptions: map[string][]client.CallOption{
 				"SelectUser": {
@@ -158,17 +148,17 @@ func TestServerAndClient(t *testing.T) {
 		},
 		{
 			TestName:      "TestLRPCProtocol-%s-NoMux-Gzip-NonTls",
-			ServerOptions: append(baseServerOpts),
+			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithNoMuxWriter(), client.WithPacker("gzip")),
 		},
 		{
 			TestName:      "TestLRPCProtocol-%s-Mux-Gzip-NonTls",
-			ServerOptions: append(baseServerOpts),
+			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithMuxWriter(), client.WithPacker("gzip")),
 		},
 		{
 			TestName:                         "TestJsonRPC2-%s-SingleProtocol-NonTls",
-			ServerOptions:                    append(baseServerOpts),
+			ServerOptions:                    baseServerOpts,
 			ClientOptions:                    append(baseClientOpts, client.WithJsonRpc2Writer()),
 			NoAbleUsageNoTransactionProtocol: true,
 		},
@@ -185,16 +175,17 @@ func TestServerAndClient(t *testing.T) {
 				}
 			}
 			t.Run(fmt.Sprintf(runConfig.TestName, network), func(t *testing.T) {
-				testServerAndClient(t,
-					append([]server2.Option{server2.WithNetwork(network)}, runConfig.ServerOptions...),
-					append([]client.Option{client.WithNetWork(network)}, runConfig.ClientOptions...),
+				address := integrationTCPAddress(t)
+				testServerAndClient(t, network, address,
+					append([]server2.Option{server2.WithNetwork(network), server2.WithAddressServer(address)}, runConfig.ServerOptions...),
+					append([]client.Option{client.WithNetWork(network), client.WithNsStorage(ns.NewFixedStorage([]string{address}))}, runConfig.ClientOptions...),
 					runConfig.CallOptions)
 			})
 		}
 	}
 }
 
-func testServerAndClient(t *testing.T, serverOpts []server2.Option, clientOpts []client.Option,
+func testServerAndClient(t *testing.T, network, address string, serverOpts []server2.Option, clientOpts []client.Option,
 	ccSet map[string][]client.CallOption) {
 	sm := metrics.NewServer()
 	server := server2.New(append(serverOpts, server2.WithPlugin(sm))...)
@@ -223,6 +214,7 @@ func testServerAndClient(t *testing.T, serverOpts []server2.Option, clientOpts [
 	go server.Service()
 
 	defer server.Stop()
+	waitForIntegrationServer(t, network, address)
 
 	var wg sync.WaitGroup
 	// 启动多少的客户端
@@ -233,7 +225,8 @@ func testServerAndClient(t *testing.T, serverOpts []server2.Option, clientOpts [
 	wg.Add(nGoroutine)
 	cm := metrics.NewClient()
 	c, err := client.New(append(clientOpts, client.WithPlugin(cm))...)
-	assert.NoError(t, err, "client start failed")
+	require.NoError(t, err, "client start failed")
+	defer c.Close()
 	proxy := NewHelloTest(c)
 	for i := 0; i < nGoroutine; i++ {
 		j := i
@@ -267,13 +260,15 @@ func testServerAndClient(t *testing.T, serverOpts []server2.Option, clientOpts [
 				err = c.Request2("HelloTest.DeleteUser", nil, 2, ctx, "string")
 				assert.Error(t, err, "call error is equal nil")
 				// 构造一次取消的请求
-				ctx, _ := context.WithTimeout(context.Background(), time.Millisecond*10)
+				ctx, cancel := context.WithTimeout(context.Background(), time.Millisecond*10)
 				opts, _ = ccSet["WaitSelectUser"]
 				_, err = proxy.WaitSelectUser(context2.NewContext(ctx), j+100, opts...)
+				cancel()
 				assert.NoError(t, err, "cancel request failed")
 				// test hijack context
-				ctx, _ = context.WithTimeout(context.Background(), time.Millisecond*10)
+				ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond*10)
 				_, err = proxy.WaitSelectUserHijack(context2.NewContext(ctx), 10)
+				cancel()
 				assert.NoError(t, err, "cancel request failed")
 			}
 			wg.Done()
@@ -293,7 +288,7 @@ func testServerAndClient(t *testing.T, serverOpts []server2.Option, clientOpts [
 func TestBalance(t *testing.T) {
 	// 关闭服务器烦人的日志
 	var (
-		addrList = []string{"127.0.0.1:9090", "127.0.0.1:8080"}
+		addrList = []string{integrationTCPAddress(t), integrationTCPAddress(t)}
 		ht       = new(HelloTest)
 	)
 	logger.SetOpenLogger(false)
@@ -304,8 +299,10 @@ func TestBalance(t *testing.T) {
 		t.Fatal(err)
 	}
 	go server.Service()
-	time.Sleep(time.Second)
 	defer server.Stop()
+	for _, address := range addrList {
+		waitForIntegrationServer(t, "nbio_tcp", address)
+	}
 	c1, err := client.New(
 		client.WithNsStorage(ns.NewFixedStorage(addrList)),
 		client.WithNsSchemeHash(),
@@ -313,6 +310,7 @@ func TestBalance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer c1.Close()
 	p1 := NewHelloTest(c1)
 	c2, err := client.New(
 		client.WithNsStorage(ns.NewFixedStorage(addrList)),
@@ -321,6 +319,7 @@ func TestBalance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer c2.Close()
 	p2 := NewHelloTest(c2)
 	require.NoError(t, p1.Add(context2.Background(), 1024))
 	require.NoError(t, p2.Add(context2.Background(), 1023))
@@ -328,24 +327,20 @@ func TestBalance(t *testing.T) {
 }
 
 func TestUnixSocket(t *testing.T) {
-	os.Remove("/tmp/lrpc.sock")
+	if runtime.GOOS == "windows" {
+		t.Skip("Unix domain sockets are unavailable on Windows")
+	}
+	address := integrationUnixAddress(t)
 	s := server2.New(
 		server2.WithNetwork("nbio_unix"),
-		server2.WithAddressServer("/tmp/lrpc.sock"),
+		server2.WithAddressServer(address),
 	)
 	err := s.RegisterClass("HelloTest", new(HelloTest), nil)
 	require.NoError(t, err)
-	go func() {
-		err2 := s.Service()
-		require.NoError(t, err2)
-	}()
-	time.Sleep(time.Second * 5)
-	c, err := client.New(
-		client.WithNetWork("nbio_unix"),
-		client.WithCodec("json"),
-		client.WithNsStorage(ns.NewFixedStorage([]string{"/tmp/lrpc.sock"})),
-	)
-	require.NoError(t, err)
+	go s.Service()
+	t.Cleanup(func() { _ = s.Stop() })
+	waitForIntegrationServer(t, "nbio_unix", address)
+	c := newIntegrationClient(t, "nbio_unix", address)
 	cp := NewHelloTest(c)
 	err = cp.Add(context2.Background(), 1024)
 	require.NoError(t, err)

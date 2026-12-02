@@ -9,29 +9,35 @@ on:
 jobs:
   mutli-system-test:
     strategy:
+      fail-fast: false
       matrix:
         os: [ubuntu-latest,macos-latest,windows-latest]
-        go_version: ["1.19"]
+        go_version: ['1.26.x']
+        include:
+          - os: ubuntu-latest
+            go_version: '1.19.x'
     runs-on: ${{matrix.os}}
     steps:
+      - uses: actions/checkout@v6
       - name: Install Go
-        uses: actions/setup-go@v2
+        uses: actions/setup-go@v6
         with:
           go-version: ${{matrix.go_version}}
-      - name: CheckOut Code
-        uses: actions/checkout@v2
+          cache-dependency-path: go.sum
       - name: Init Environment
         if: matrix.os == 'macos-latest'
         run:
           bash ./macos_init.sh
-      - name: Test
-        run:  make cover-test
+      - name: Test Go 1.19 compatibility
+        if: matrix.go_version == '1.19.x'
+        run: go test -mod=readonly ./...
+      - name: Test with coverage
+        if: matrix.go_version != '1.19.x'
+        run: go test -mod=readonly '-coverpkg=./...' -covermode=atomic '-coverprofile=all.cover.out' ./...
       - name: Upload coverage to Codecov
-        if: matrix.os != 'windows-latest'
-        run: bash <(curl -s https://codecov.io/bash)
-      - name: Upload coverage to Codecov On Windows
-        if: matrix.os == 'windows-latest'
-        run:
-          $ProgressPreference = 'SilentlyContinue' ;
-          Invoke-WebRequest -Uri https://uploader.codecov.io/latest/windows/codecov.exe -Outfile codecov.exe ;
-          .\codecov.exe
+        if: matrix.go_version != '1.19.x'
+        uses: codecov/codecov-action@v5
+        with:
+          token: ${{ secrets.CODECOV_TOKEN }}
+          files: all.cover.out
+          disable_search: true

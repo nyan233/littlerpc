@@ -47,7 +47,7 @@ func error2LRPCError(err error2.LErrorDesc) *lRPCStackTraceError {
 	return &lRPCStackTraceError{
 		RpcCode:    err.Code(),
 		RpcMessage: err.Message(),
-		RpcMores:   append(err.Mores()),
+		RpcMores:   err.Mores(),
 		RpcStack:   make([]string, 0, 8),
 	}
 }

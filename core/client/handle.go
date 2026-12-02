@@ -65,10 +65,13 @@ func (c *Client) processReqList(cc *callConfig, reqList []interface{}, msg *mess
 	return ctx, nil
 }
 
-func (c *Client) processRsp(cs *connSource, cc *callConfig, msg *message.Message, rspList []interface{}) error2.LErrorDesc {
+func (c *Client) processRsp(cc *callConfig, msg *message.Message, rspList []interface{}) error2.LErrorDesc {
 	// 没有参数布局则表示该过程之后一个error类型的返回值
 	// 但error是不在返回值列表中处理的
 	for iter := msg.PayloadsIterator(); iter.Next(); {
+		if len(rspList) == 0 {
+			return c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, "unexpected RPC response value")
+		}
 		var (
 			rspBytes = iter.Take()
 			err      error
@@ -84,6 +87,20 @@ func (c *Client) processRsp(cs *connSource, cc *callConfig, msg *message.Message
 		rspList = rspList[1:]
 	}
 	return c.handleReturnError(msg)
+}
+
+func (c *Client) processRawResponse(cc *callConfig, msg *message.Message) ([]interface{}, error2.LErrorDesc) {
+	var replies []interface{}
+	for iter := msg.PayloadsIterator(); iter.Next(); {
+		var reply interface{}
+		if data := iter.Take(); len(data) != 0 {
+			if err := cc.Codec.Unmarshal(data, &reply); err != nil {
+				return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrCodecUnMarshalError, "cc.Codec.Unmarshal failed", err.Error())
+			}
+		}
+		replies = append(replies, reply)
+	}
+	return replies, c.handleReturnError(msg)
 }
 
 func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
@@ -124,6 +141,9 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 	}
 	if callback != nil {
 		defer func() {
+			if rsp != nil {
+				defer cs.parser.FreeMessage(rsp)
+			}
 			if pErr := c.pluginManager.Receive4C(pCtx, rsp, err); pErr != nil {
 				err = c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
 			}
@@ -163,7 +183,6 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 				}
 				rsp.ReWritePayload(packet)
 			}
-			defer cs.parser.FreeMessage(rsp)
 			callback(rsp)
 			return nil
 		}

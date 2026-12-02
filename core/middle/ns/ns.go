@@ -8,7 +8,6 @@ import (
 	"github.com/nyan233/littlerpc/core/utils/convert"
 	"github.com/nyan233/littlerpc/core/utils/hash"
 	"github.com/nyan233/littlerpc/core/utils/random"
-	"slices"
 	"strings"
 	"sync"
 )
@@ -139,10 +138,12 @@ success:
 			if err != nil {
 				return Node{}, err
 			}
-			idx := slices.IndexFunc(cv.NodeList, func(node Node) bool {
-				return node.Addr == addr
-			})
-			return cv.NodeList[idx], nil
+			for _, node := range cv.NodeList {
+				if node.Addr == addr {
+					return node, nil
+				}
+			}
+			return Node{}, fmt.Errorf("node address %q not found", addr)
 		default:
 			panic(fmt.Sprintf("unknown scheme : %s", ns.cfg.Scheme))
 		}

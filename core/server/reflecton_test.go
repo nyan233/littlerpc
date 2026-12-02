@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"reflect"
 	"testing"
@@ -31,29 +32,30 @@ func TestReflection(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	table, err := reflection.MethodTable(context.Background(), ReflectionSource)
+	ctx := context2.Background()
+	table, err := reflection.MethodTable(ctx, ReflectionSource)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Log(*table)
-	allInstance, err := reflection.AllInstance(context.Background())
+	allInstance, err := reflection.AllInstance(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Log(allInstance)
-	argumentType, err := reflection.MethodArgumentType(context.Background(), fmt.Sprintf("%s.%s", ReflectionSource, "MethodArgumentType"))
+	argumentType, err := reflection.MethodArgumentType(ctx, fmt.Sprintf("%s.%s", ReflectionSource, "MethodArgumentType"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	bytes, _ := json.Marshal(argumentType)
 	t.Log(string(bytes))
-	allCodec, err := reflection.AllCodec(context.Background())
+	allCodec, err := reflection.AllCodec(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}
 	bytes, _ = json.Marshal(allCodec)
 	t.Log(string(bytes))
-	allPacker, err := reflection.AllPacker(context.Background())
+	allPacker, err := reflection.AllPacker(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

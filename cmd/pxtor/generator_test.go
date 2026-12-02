@@ -1,12 +1,21 @@
 package main
 
 import (
-	"github.com/stretchr/testify/assert"
+	"os"
+	"path/filepath"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestFutures(t *testing.T) {
-	*dir = "./test"
+	*dir = t.TempDir()
+	for _, name := range []string{"proxy_1.go", "proxy_1_split1.go", "proxy_2.go"} {
+		data, err := os.ReadFile(filepath.Join("test", name))
+		require.NoError(t, err)
+		require.NoError(t, os.WriteFile(filepath.Join(*dir, name), data, 0644))
+	}
 	*receiver = "test.Test"
 	*sourceName = "littlerpc/internal/test1"
 	*style = SyncStyle
