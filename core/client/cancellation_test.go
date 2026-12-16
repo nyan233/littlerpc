@@ -185,3 +185,26 @@ func TestCancelReplyCloseRace(t *testing.T) {
 		}
 	}
 }
+
+type cancellationObserver struct {
+	plugin.AbstractClient
+	err error
+}
+
+func (o *cancellationObserver) Receive4C(_ *rpcctx.Context, _ *message.Message, err perror.LErrorDesc) perror.LErrorDesc {
+	o.err = err
+	return nil
+}
+
+func TestCancelledBeforeSend(t *testing.T) {
+	c, cs, cc := testCall()
+	observer := new(cancellationObserver)
+	c.pluginManager = newPluginManager([]plugin.ClientPlugin{observer})
+	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
+	defer cancel()
+	cc.Writer = testWriter(func(*message.Message) perror.LErrorDesc { t.Fatal("sent expired call"); return nil })
+	err := c.doRequest("wait", cs, cc, []interface{}{rpcctx.NewContext(ctx)}, nil, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || observer.err != err || cs.HaveNWait() != 0 {
+		t.Fatalf("got %v, plugin got %v", err, observer.err)
+	}
+}

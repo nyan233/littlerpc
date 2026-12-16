@@ -117,7 +117,13 @@ func (c *Client) contextError(cause error) error2.LErrorDesc {
 
 func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, ctxId uint64, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
 	if cause := cctx.Err(); cause != nil {
-		return c.contextError(cause)
+		// Request4C has already run. Report this terminal result even though
+		// cancellation happened before the call was sent.
+		err = c.contextError(cause)
+		if pErr := c.pluginManager.Receive4C(pCtx, nil, err); pErr != nil {
+			return c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
+		}
+		return err
 	}
 	if err := c.pluginManager.Send4C(pCtx, req, nil); err != nil {
 		return err
