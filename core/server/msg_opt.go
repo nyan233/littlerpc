@@ -30,9 +30,7 @@ type messageOpt struct {
 	Service  *metadata.Process
 	Conn     transport.ConnAdapter
 	Desc     *connSourceDesc
-	// 弃用原来的Context-Id, Context-Id时会为每次请求创建一个新的context
-	// Cancel func取消的是从context-id创建的原始context中派生的, 因此并没有context-id
-	Cancel   context.CancelFunc
+	release  context.CancelFunc
 	CallArgs []reflect.Value
 	PCtx     *context2.Context
 }
@@ -159,21 +157,14 @@ func (c *messageOpt) checkCallArgs() (values []reflect.Value, err perror.LErrorD
 	if len(c.Service.ArgsType) == 0 {
 		return
 	}
-	defer func() {
-		if err == nil {
-			return
-		}
-		if c.Cancel != nil {
-			c.Cancel()
-		}
-	}()
 	var callArgs []reflect.Value
 	var inputStart = 1
 	if c.Service.Option.CompleteReUsage {
 		callArgs = c.Service.Pool.Get().([]reflect.Value)
 		defer func() {
 			if err != nil {
-				c.Service.Pool.Put(&callArgs)
+				callArgs[0] = reflect.Value{}
+				c.Service.Pool.Put(callArgs)
 			}
 		}()
 		ctx, err := c.getContext()
@@ -211,7 +202,7 @@ func (c *messageOpt) checkCallArgs() (values []reflect.Value, err perror.LErrorD
 }
 
 func (c *messageOpt) getContext() (*context2.Context, perror.LErrorDesc) {
-	ctx := context2.Background()
+	var ctx *context2.Context
 	ctxIdStr, ok := c.Message.MetaData.LoadOk(message.ContextId)
 	// 客户端携带context-id才注册context
 	if ok {
@@ -219,11 +210,14 @@ func (c *messageOpt) getContext() (*context2.Context, perror.LErrorDesc) {
 		if err != nil {
 			return nil, c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrServer, err.Error())
 		}
-		rawCtx, _ := c.Desc.ctxManager.RegisterContextCancel(ctxId)
-		ctx, c.Cancel = context2.WithCancelOfOrigin(rawCtx)
+		rawCtx, release, err := c.Desc.ctxManager.Acquire(ctxId)
 		if err != nil {
 			return nil, c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrServer, err.Error())
 		}
+		c.release = release
+		ctx = context2.NewContext(rawCtx)
+	} else {
+		ctx = context2.Background()
 	}
 	ctx.LocalAddr = c.Desc.localAddr
 	ctx.RemoteAddr = c.Desc.remoteAddr
@@ -234,6 +228,13 @@ func (c *messageOpt) getContext() (*context2.Context, perror.LErrorDesc) {
 		return true
 	})
 	return ctx, nil
+}
+
+func (c *messageOpt) releaseContext() {
+	if c.release != nil {
+		c.release()
+		c.release = nil
+	}
 }
 
 func (c *messageOpt) initReplyMsg(msg *message.Message, msgId uint64) {

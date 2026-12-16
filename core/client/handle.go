@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
@@ -47,11 +46,13 @@ func (c *Client) handleReturnError(msg *message.Message) error2.LErrorDesc {
 
 func (c *Client) processReqList(cc *callConfig, reqList []interface{}, msg *message.Message, ctxId *uint64) (*context2.Context, error2.LErrorDesc) {
 	ctx := reqList[0].(*context2.Context)
-	if !(ctx.OriginCtx == context.Background() || ctx.OriginCtx == context.TODO()) {
-		*ctxId = c.contextM.Register(ctx.OriginCtx, c.getContextId())
+	if ctx.Done() != nil {
+		*ctxId = c.getContextId()
 	}
 	ctx.Header.Range(func(k string, v string) (next bool) {
-		msg.MetaData.Store(k, v)
+		if k != message.ContextId {
+			msg.MetaData.Store(k, v)
+		}
 		return true
 	})
 	for _, v := range reqList[1:] {
@@ -103,7 +104,7 @@ func (c *Client) processRawResponse(cc *callConfig, msg *message.Message) ([]int
 	return replies, c.handleReturnError(msg)
 }
 
-func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
+func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, ctxId uint64, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
 	var (
 		notifyChannel chan Complete
 		rsp           *message.Message
@@ -156,12 +157,8 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 			cancelMsg.Reset()
 			cancelMsg.SetMsgType(message.ContextCancel)
 			cancelMsg.SetMsgId(req.GetMsgId())
-			ctxId := c.contextM.Unregister(cctx.OriginCtx)
-			if ctxId == 0 {
-				return c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, "register context but context id not found")
-			}
 			cancelMsg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
-			err = c.sendMessage(cs, cc, pCtx, cctx, cancelMsg, nil)
+			err = c.sendMessage(cs, cc, pCtx, cctx, 0, cancelMsg, nil)
 			if err != nil {
 				return err
 			}

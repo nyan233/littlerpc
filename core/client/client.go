@@ -28,8 +28,7 @@ type Complete struct {
 type Client struct {
 	cfg *Config
 	// 客户端的事件驱动引擎
-	engine   transport2.ClientBuilder
-	contextM *contextManager
+	engine transport2.ClientBuilder
 	// context id的起始, 开始时随机分配
 	contextInitId uint64
 	// services 可以支持不同实例的调用
@@ -74,8 +73,6 @@ func New(opts ...Option) (*Client, error) {
 	// plugins
 	client.pluginManager = newPluginManager(config.Plugins)
 	client.pluginManager.setupAll(client)
-	// init context manager
-	client.contextM = newContextManager()
 	client.contextInitId = uint64(random.FastRand())
 	client.connCache = new(container2.SyncMap118[string, transport2.ConnAdapter])
 	// init name server
@@ -224,7 +221,7 @@ func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqLi
 	if ctxId > 0 {
 		writeMsg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
 	}
-	err = c.sendMessage(cs, cc, pCtx, cctx, writeMsg, func(rsp *message.Message) {
+	err = c.sendMessage(cs, cc, pCtx, cctx, ctxId, writeMsg, func(rsp *message.Message) {
 		if rawResponse != nil {
 			rspList, returnErr = c.processRawResponse(cc, rsp)
 			*rawResponse = rspList

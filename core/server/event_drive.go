@@ -28,7 +28,7 @@ func (s *Server) onClose(conn transport.ConnAdapter, err error) {
 		s.logger.Warn("LRPC: onClose connection source not found")
 		return
 	}
-	desc.ctxManager.CancelAll()
+	desc.ctxManager.Close()
 }
 
 func (s *Server) onRead(c transport.ConnAdapter) {

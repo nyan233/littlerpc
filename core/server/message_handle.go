@@ -61,18 +61,15 @@ func (s *Server) messageContextCancel(msgOpt *messageOpt) {
 	if !ok {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgOpt.Message.GetMsgId(), error2.LWarpStdError(
 			errorhandler.ContextNotFound, fmt.Sprintf("contextId : %s", ctxIdStr)))
+		return
 	}
 	ctxId, err := strconv.ParseUint(ctxIdStr, 10, 64)
 	if err != nil {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgOpt.Message.GetMsgId(), error2.LWarpStdError(
 			errorhandler.ErrServer, err.Error()))
-	}
-	err = msgOpt.Desc.ctxManager.CancelContext(ctxId)
-	if err != nil {
-		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgOpt.Message.GetMsgId(), error2.LWarpStdError(
-			errorhandler.ErrServer, err.Error()))
 		return
 	}
+	msgOpt.Desc.ctxManager.Cancel(ctxId)
 	s.encodeAndSendMsg(msgOpt, msgOpt.Message, nil, false)
 }
 
@@ -80,8 +77,10 @@ func (s *Server) messageContextCancel(msgOpt *messageOpt) {
 func (s *Server) messageCall(msgOpt *messageOpt, desc *connSourceDesc) {
 	msgId := msgOpt.Message.GetMsgId()
 	var err error
+	dispatched := false
 	defer func() {
-		if err != nil {
+		if !dispatched {
+			msgOpt.releaseContext()
 			msgOpt.Free()
 			msgOpt.FreePluginCtx()
 		}
@@ -112,20 +111,25 @@ func (s *Server) messageCall(msgOpt *messageOpt, desc *connSourceDesc) {
 			return
 		}
 	}
+	// Once dispatched, the worker owns the call even if messageCall returns first.
+	run := func() {
+		defer msgOpt.releaseContext()
+		callHandler(msgOpt)
+	}
 	switch {
 	case msgOpt.Service.Option.SyncCall:
-		callHandler(msgOpt)
+		dispatched = true
+		run()
 	case msgOpt.Service.Option.UseRawGoroutine:
-		go func() {
-			callHandler(msgOpt)
-		}()
+		dispatched = true
+		go run()
 	default:
-		err = s.taskPool.Push(msgOpt.Message.GetServiceName(), func() {
-			callHandler(msgOpt)
-		})
+		err = s.taskPool.Push(msgOpt.Message.GetServiceName(), run)
 		if err != nil {
 			s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, s.eHandle.LWarpErrorDesc(errorhandler.ErrServer, err.Error()))
+			return
 		}
+		dispatched = true
 	}
 }
 
@@ -143,16 +147,14 @@ func (s *Server) callHandleUnit(msgOpt *messageOpt) {
 		msgOpt.FreePluginCtx()
 	}()
 	callResult, cErr := s.handleCall(msgOpt.Service, msgOpt.CallArgs)
-	// context在调用结束之后取消
-	if msgOpt.CallArgs[0].Interface().(*context2.Context).Err() == nil && msgOpt.Cancel != nil {
-		msgOpt.Cancel()
-	}
+	msgOpt.releaseContext()
 	err := s.pManager.AfterCall4S(msgOpt.PCtx, msgOpt.CallArgs, callResult, cErr)
 	// AfterCall4S()之后不会再被使用, 可以回收参数
 	if msgOpt.Service.Option.CompleteReUsage {
 		for i := metaDataUtil.InputOffset(msgOpt.Service); i < len(msgOpt.CallArgs); i++ {
 			msgOpt.CallArgs[i].Interface().(inters.Reset).Reset()
 		}
+		msgOpt.CallArgs[0] = reflect.Value{}
 		msgOpt.Service.Pool.Put(msgOpt.CallArgs)
 		// 置空, 防止放回池中时被其它goroutine重新引用而导致数据竞争, 导致难以排查
 		msgOpt.CallArgs = nil
@@ -185,9 +187,7 @@ func (s *Server) hijackCall(msgOpt *messageOpt, ctx *context2.Context) {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)
 		return
 	}
-	if stub.Context.Err() == nil && msgOpt.Cancel != nil {
-		msgOpt.Cancel()
-	}
+	msgOpt.releaseContext()
 	var hijackResults []reflect.Value
 	if stub.callErr == nil {
 		hijackResults = hijackResultCache
