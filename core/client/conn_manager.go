@@ -2,7 +2,6 @@ package client
 
 import (
 	"errors"
-	"fmt"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
@@ -62,32 +61,24 @@ func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uin
 func (lc *connSource) BindNotifyChannel(msgId uint64, channel chan Complete) bool {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
-	if lc.notifySet == nil || lc.isHalfClosed() {
+	if lc.notifySet == nil || lc.isHalfClosed() || lc.notifySet[msgId] != nil {
 		return false
 	}
 	lc.notifySet[msgId] = channel
 	return true
 }
 
-func (lc *connSource) PushCompleteMessage(msgId uint64, msg Complete) (end bool, err error) {
+// takeNotify transfers exclusive ownership of a call to its reply or
+// cancellation. A connection close claims all remaining calls via SwapNotifyChannel.
+func (lc *connSource) takeNotify(id uint64, expected chan Complete) (chan Complete, bool) {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
-	if lc.notifySet == nil {
-		return true, errors.New("LRPC: connection already closed, notify set not found")
+	ch := lc.notifySet[id]
+	if ch == nil || (expected != nil && expected != ch) {
+		return nil, false
 	}
-	channel, ok := lc.notifySet[msgId]
-	if !ok {
-		return false, fmt.Errorf("LRPC: msgid is not found, msgid = %d", msgId)
-	}
-	select {
-	case channel <- msg:
-		break
-	default:
-		return false, errors.New("LRPC: notify channel is block state")
-	}
-	lc.notifySet[msgId] = nil
-	delete(lc.notifySet, msgId)
-	return len(lc.notifySet) == 0, nil
+	delete(lc.notifySet, id)
+	return ch, len(lc.notifySet) == 0 && lc.isHalfClosed()
 }
 
 func (lc *connSource) HaveNWait() int {

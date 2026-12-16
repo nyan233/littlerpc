@@ -93,8 +93,8 @@ func (c *Client) GetErrorHandler() error2.LErrors {
 
 // Request2 返回的error可能是由Server/Client本身产生的, 也有可能是调用用户过程返回的, 这些都会被Call
 // 视为错误, args为用户参数, 即context.Context & stream.LStream都会被放置在此, 如果存在的话.
-// Call实现context.Context传播的语义, 即传递的Context cancel时, client会同时将server端的
-// Context cancel, 但不会影响到自身的调用过程, 如果cancel之后, remote process不返回, 那么这次调用将会阻塞
+// 如果调用方先取消，客户端向服务端发送取消通知并返回可用 errors.Is 识别的上下文错误。
+// 取消不会撤销已经执行的服务端操作。
 // 注册了元信息的过程返回的result数量始终等于自身结果数量-1, 因为error不包括在reps中, 不管发生了什么错误, 除非
 // 找不到注册的元信息
 func (c *Client) Request2(service string, opts []CallOption, reqCount int, args ...interface{}) error {

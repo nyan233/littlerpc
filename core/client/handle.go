@@ -104,23 +104,103 @@ func (c *Client) processRawResponse(cc *callConfig, msg *message.Message) ([]int
 	return replies, c.handleReturnError(msg)
 }
 
+type callContextError struct {
+	error2.LErrorDesc
+	cause error
+}
+
+func (e *callContextError) Unwrap() error { return e.cause }
+
+func (c *Client) contextError(cause error) error2.LErrorDesc {
+	return &callContextError{c.eHandle.LNewErrorDesc(error2.ClientError, cause.Error()), cause}
+}
+
 func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, ctxId uint64, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
-	var (
-		notifyChannel chan Complete
-		rsp           *message.Message
-	)
+	if cause := cctx.Err(); cause != nil {
+		return c.contextError(cause)
+	}
 	if err := c.pluginManager.Send4C(pCtx, req, nil); err != nil {
 		return err
 	}
-	if callback != nil {
-		// 注册用于通知的Channel
-		notifyChannel = make(chan Complete, 1)
-		bindOk := cs.BindNotifyChannel(req.GetMsgId(), notifyChannel)
-		if !bindOk {
-			return c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "notifySet channel already release")
-		}
+	id := req.GetMsgId()
+	notify := make(chan Complete, 1)
+	if !cs.BindNotifyChannel(id, notify) {
+		return c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed")
 	}
-	// 具体写入器已经提前被选定好, 客户端不需要泛写入器, 所以Header可以忽略
+	// On a write or plugin failure, either withdraw our waiter or drain the
+	// completion already claimed by a reply or connection shutdown.
+	pending := true
+	defer func() {
+		if !pending {
+			return
+		}
+		ch, closeConn := cs.takeNotify(id, notify)
+		if ch == nil {
+			if msg := (<-notify).Message; msg != nil {
+				cs.parser.FreeMessage(msg)
+			}
+		} else if closeConn {
+			_ = cs.ConnAdapter.Close()
+		}
+	}()
+	if err = c.writeMessage(cs, cc, pCtx, req); err != nil {
+		return err
+	}
+
+	var rsp *message.Message
+	defer func() {
+		if rsp != nil {
+			defer cs.parser.FreeMessage(rsp)
+		}
+		if pErr := c.pluginManager.Receive4C(pCtx, rsp, err); pErr != nil {
+			err = c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
+		}
+	}()
+	var result Complete
+	select {
+	case result = <-notify:
+	case <-cctx.Done():
+		if ch, closeConn := cs.takeNotify(id, notify); ch != nil {
+			pending = false
+			if closeConn {
+				defer cs.ConnAdapter.Close()
+			}
+			c.sendCancel(cs, cc, pCtx, id, ctxId)
+			return c.contextError(cctx.Err())
+		}
+		// A reply or close claimed the call before cancellation.
+		result = <-notify
+	}
+	pending = false
+	if result.Error != nil {
+		return result.Error
+	}
+	rsp = result.Message
+	if packer := rsp.MetaData.Load(message.PackerScheme); packer != "" && packer != message.DefaultPacker {
+		packet, err := cc.Packer.UnPacket(rsp.Payloads())
+		if err != nil {
+			return c.eHandle.LNewErrorDesc(error2.ClientError, "UnPacket failed", err)
+		}
+		rsp.ReWritePayload(packet)
+	}
+	callback(rsp)
+	return nil
+}
+
+// Cancellation is best effort. It reuses the call's IDs but has no waiter.
+func (c *Client) sendCancel(cs *connSource, cc *callConfig, pCtx *context2.Context, id, ctxId uint64) {
+	msg := sharedpool.GetMessage()
+	defer sharedpool.PutMessage(msg)
+	msg.Reset()
+	msg.SetMsgType(message.ContextCancel)
+	msg.SetMsgId(id)
+	msg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
+	if err := c.pluginManager.Send4C(pCtx, msg, nil); err == nil {
+		_ = c.writeMessage(cs, cc, pCtx, msg)
+	}
+}
+
+func (c *Client) writeMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, req *message.Message) (err error2.LErrorDesc) {
 	writeErr := cc.Writer.Write(msgwriter.Argument{
 		Message: req,
 		Conn:    cs,
@@ -140,51 +220,7 @@ func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Cont
 		}
 		return c.eHandle.LWarpErrorDesc(writeErr, "sendMessage usage Writer.Write failed")
 	}
-	if callback != nil {
-		defer func() {
-			if rsp != nil {
-				defer cs.parser.FreeMessage(rsp)
-			}
-			if pErr := c.pluginManager.Receive4C(pCtx, rsp, err); pErr != nil {
-				err = c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
-			}
-		}()
-	readStart:
-		select {
-		case <-cctx.Done():
-			cancelMsg := sharedpool.GetMessage()
-			defer sharedpool.PutMessage(cancelMsg)
-			cancelMsg.Reset()
-			cancelMsg.SetMsgType(message.ContextCancel)
-			cancelMsg.SetMsgId(req.GetMsgId())
-			cancelMsg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
-			err = c.sendMessage(cs, cc, pCtx, cctx, 0, cancelMsg, nil)
-			if err != nil {
-				return err
-			}
-			// 重置ctx
-			cctx = context2.Background()
-			goto readStart
-		case pMsg := <-notifyChannel:
-			if pMsg.Error != nil {
-				return pMsg.Error
-			}
-			rsp = pMsg.Message
-			// TODO : Client Handle Ping&Pong
-			// encoder类型为text时不需要额外的内存拷贝
-			// 默认的encoder即text
-			if packer := rsp.MetaData.Load(message.PackerScheme); !(packer == "" || packer == message.DefaultPacker) {
-				packet, err := cc.Packer.UnPacket(rsp.Payloads())
-				if err != nil {
-					return c.eHandle.LNewErrorDesc(error2.ClientError, "UnPacket failed", err)
-				}
-				rsp.ReWritePayload(packet)
-			}
-			callback(rsp)
-			return nil
-		}
-	}
-	return
+	return nil
 }
 
 func (c *Client) getContextId() uint64 {

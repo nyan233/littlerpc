@@ -264,12 +264,12 @@ func testServerAndClient(t *testing.T, network, address string, serverOpts []ser
 				opts, _ = ccSet["WaitSelectUser"]
 				_, err = proxy.WaitSelectUser(context2.NewContext(ctx), j+100, opts...)
 				cancel()
-				assert.NoError(t, err, "cancel request failed")
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
 				// test hijack context
 				ctx, cancel = context.WithTimeout(context.Background(), time.Millisecond*10)
 				_, err = proxy.WaitSelectUserHijack(context2.NewContext(ctx), 10)
 				cancel()
-				assert.NoError(t, err, "cancel request failed")
+				assert.ErrorIs(t, err, context.DeadlineExceeded)
 			}
 			wg.Done()
 		}()
@@ -277,12 +277,13 @@ func testServerAndClient(t *testing.T, network, address string, serverOpts []ser
 	wg.Wait()
 	assert.Equal(t, atomic.LoadInt64(&h.count), int64(addV*nGoroutine)*int64(sendN), "h.count no correct")
 
-	assert.Equal(t, cm.Call.LoadFailed(), sm.Call.LoadFailed())
+	// The server sees the malformed request. The client also sees both deadlines.
+	assert.Equal(t, int64(nGoroutine*sendN), sm.Call.LoadFailed())
 	//assert.Equal(t, cm.Call.LoadComplete(), sm.Call.LoadComplete())
 	//assert.Equal(t, cm.Call.LoadAll(), sm.Call.LoadAll())
 	//assert.Equal(t, cm.Call.LoadCount(), sm.Call.LoadCount())
 
-	assert.Equal(t, cm.Call.LoadFailed(), int64(nGoroutine)*int64(sendN), "errCount size not correct")
+	assert.Equal(t, int64(3*nGoroutine*sendN), cm.Call.LoadFailed())
 }
 
 func TestBalance(t *testing.T) {

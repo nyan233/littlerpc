@@ -43,12 +43,17 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 		return
 	}
 	defer desc.parser.FreeContainer(allMsg)
-	for _, pMsg := range allMsg {
+	for i, pMsg := range allMsg {
 		// 单个连接返回最大能分配的Message Id代表遇到了服务端解析器解析失败的错误
 		// 这种情况下, 服务端没办法知道真正的Message Id, 如果不通知在这个连接上等待的回复调用者
 		// 的话就会导致对应调用被永远阻塞, 要是直接关闭连接的话就会导致无法知道真正出现的问题, 所以通知完
 		// 所有的调用者之后再关闭连接
 		if pMsg.Message.GetMsgId() == math.MaxUint64 {
+			defer func() {
+				for _, unused := range allMsg[i:] {
+					desc.parser.FreeMessage(unused.Message)
+				}
+			}()
 			oldNotify := desc.SwapNotifyChannel(nil)
 			if oldNotify == nil {
 				c.logger.Warn("LRPC: in onMessage time trigger onClose or parse error")
@@ -74,26 +79,23 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 		}
 		switch pMsg.Message.GetMsgType() {
 		case message.ContextCancel:
-			// context cancel消息暂时不通知, 因为用的MsgId跟当前的Caller获得的MsgId一致
-			// 这样会导致后续消息找不到通知通道,
-			continue
+		// Acknowledgements reuse the call ID and never complete a call.
 		case message.Return:
-			msgId := pMsg.Message.GetMsgId()
-			end, err := desc.PushCompleteMessage(msgId, Complete{
-				Message: pMsg.Message,
-			})
-			if err != nil {
-				c.logger.Warn(err.Error())
+			ch, closeConn := desc.takeNotify(pMsg.Message.GetMsgId(), nil)
+			if ch != nil {
+				ch <- Complete{Message: pMsg.Message}
+				if closeConn {
+					_ = desc.ConnAdapter.Close()
+				}
 				continue
 			}
-			if end && desc.isHalfClosed() {
-				c.logger.Debug("LRPC: soft close complete, all msg already completed : %v", desc.ConnAdapter.Close())
-			}
+			// A late reply after cancellation has no receiver.
 		case message.Pong:
-			// TODO: keep-alive重置连接定时器
+			// TODO: keep-alive
 		default:
 			c.logger.Warn("LRPC: unknown message type")
 		}
+		desc.parser.FreeMessage(pMsg.Message)
 	}
 }
 
