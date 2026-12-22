@@ -66,14 +66,17 @@ func NewLRPCTrait(allocTor Allocator, bufSize uint32) Parser {
 
 func (h *lRPCTrait) ParseOnReader(reader func([]byte) (n int, err error)) (msgs []ParserMessage, err error) {
 	currentLen := h.halfBuffer.Len()
-	if h.state == _ScanJSON && currentLen == h.halfBuffer.Cap() {
+	// 半包占满缓冲区时按实际接收量逐步扩容，避免按报文声明的长度预分配。
+	if currentLen == h.halfBuffer.Cap() {
 		h.halfBuffer = append(h.halfBuffer, 0)[:currentLen]
 	}
-	currentCap := h.halfBuffer.Cap()
-	h.halfBuffer = h.halfBuffer[:currentCap]
-	readN, err := reader(h.halfBuffer[currentLen:currentCap])
+	dst := h.halfBuffer[currentLen:cap(h.halfBuffer)]
+	readN, err := reader(dst)
 	if err != nil && err != io.EOF {
 		return nil, err
+	}
+	if readN < 0 || readN > len(dst) {
+		return nil, fmt.Errorf("invalid read count %d for buffer length %d", readN, len(dst))
 	}
 	h.halfBuffer = h.halfBuffer[:currentLen+readN]
 	return h.parseFromHalfBuffer()
@@ -118,8 +121,8 @@ func (h *lRPCTrait) parseFromHalfBuffer() (msgs []ParserMessage, err error) {
 		if ableParse && h.clickInterval > h.halfBuffer.Len()-h.startOffset {
 			break
 		}
-		// scan all
-		if h.halfBuffer.Len() == h.endOffset {
+		// 读到首字节或完整报头时也可能恰好用完数据，只有帧间才能清空缓冲区。
+		if h.state == _ScanInit && h.halfBuffer.Len() == h.endOffset {
 			h.halfBuffer.Reset()
 			h.startOffset = 0
 			h.endOffset = 0

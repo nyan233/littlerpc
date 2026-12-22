@@ -77,6 +77,19 @@ func TestIntegrationTransportMatrix(t *testing.T) {
 	}
 }
 
+func TestIntegrationOnRead(t *testing.T) {
+	for _, network := range []string{"std_tcp", "nbio_tcp"} {
+		t.Run(network, func(t *testing.T) {
+			address := integrationTCPAddress(t)
+			startIntegrationServer(t, network, address, server2.WithMessageParserOnRead(), server2.WithReadBufferSize(4096))
+			c := newIntegrationClient(t, network, address, client.WithMessageParserOnRead(), client.WithMuxConnectionNumber(1))
+			assertIntegrationEcho(t, c, "first")
+			assertIntegrationLargeEcho(t, c, strings.Repeat("a", 32<<10))
+			assertIntegrationEcho(t, c, "last")
+		})
+	}
+}
+
 func integrationUnixAddress(t *testing.T) string {
 	t.Helper()
 	dir, err := os.MkdirTemp("", "lrpc-")
@@ -328,15 +341,16 @@ func integrationIncompressibleBytes(size int) []byte {
 	return result
 }
 
-func startIntegrationServer(t *testing.T, network, address string) {
+func startIntegrationServer(t *testing.T, network, address string, options ...server2.Option) {
 	t.Helper()
 
-	s := server2.New(
+	baseOptions := []server2.Option{
 		server2.WithNetwork(network),
 		server2.WithAddressServer(address),
 		server2.WithLogger(logger.NilLogger{}),
 		server2.WithOpenLogger(false),
-	)
+	}
+	s := server2.New(append(baseOptions, options...)...)
 	if err := s.RegisterClass(integrationServiceName, new(integrationMatrixService), nil); err != nil {
 		t.Fatalf("register integration service: %v", err)
 	}

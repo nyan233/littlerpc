@@ -1,11 +1,11 @@
 package msgparser
 
 import (
-	"errors"
-	"github.com/nyan233/littlerpc/core/common/inters"
-	"github.com/nyan233/littlerpc/core/protocol/message"
 	"io"
 	"syscall"
+
+	"github.com/nyan233/littlerpc/core/common/inters"
+	"github.com/nyan233/littlerpc/core/protocol/message"
 )
 
 const (
@@ -63,37 +63,25 @@ func Get(scheme string) Factory {
 }
 
 func DefaultReader(reader io.Reader) func(p []byte) (n int, err error) {
-	// 非阻塞系统调用最多执行8次
-	const (
-		SyscallLimit = 8
-	)
-	var (
-		ErrLimit = errors.New("syscall limit out of range 16")
-	)
-	return func(p []byte) (n int, err error) {
-		var count int
-		var readPtr int
-		for {
-			if count > SyscallLimit {
-				return -1, ErrLimit
-			}
-			readN, err := reader.Read(p[readPtr:])
-			count++
+	// 单次读事件限制系统调用次数，达到上限时先解析已经读入的数据。
+	const syscallLimit = 8
+	return func(p []byte) (int, error) {
+		var total int
+		for count := 0; count < syscallLimit && total < len(p); count++ {
+			readN, err := reader.Read(p[total:])
 			if readN > 0 {
-				readPtr++
+				total += readN
 			}
-			if readPtr == len(p) {
-				return readPtr, nil
-			}
-			switch err {
-			case syscall.EINTR, nil:
+			switch {
+			case err == syscall.EINTR:
 				continue
-			case syscall.EAGAIN:
-				return readPtr, nil
-			default:
-				return readPtr, err
+			case err == syscall.EAGAIN || err == syscall.EWOULDBLOCK:
+				return total, nil
+			case err != nil || readN == 0:
+				return total, err
 			}
 		}
+		return total, nil
 	}
 }
 

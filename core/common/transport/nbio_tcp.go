@@ -6,6 +6,7 @@ import (
 	"net"
 	"runtime"
 	"sync/atomic"
+	"syscall"
 
 	"github.com/lesismal/llib/std/crypto/tls"
 	"github.com/lesismal/nbio"
@@ -129,6 +130,20 @@ func (engine *NBioBaseNetEngine) bind() {
 			server.OnData(func(c *nbio.Conn, data []byte) {
 				engine.onMsg(&nConnWrap{c}, data)
 			})
+		} else if runtime.GOOS == "windows" && engine.engineConfig.Network == "tcp" {
+			// Windows 下 nbio 已经读完这一批数据。直接消费 OnData 的缓冲区，
+			// 避免其 OnRead 缓存读空时记录永久 EOF，或剩余数据等不到下一次事件。
+			server.OnData(func(c *nbio.Conn, data []byte) {
+				conn := &bufferedReadConn{nConnWrap: nConnWrap{c}, data: data}
+				for len(conn.data) > 0 {
+					before := len(conn.data)
+					engine.onRead(conn)
+					if len(conn.data) == before {
+						break
+					}
+				}
+				conn.data = nil
+			})
 		} else {
 			server.OnRead(func(c *nbio.Conn) {
 				engine.onRead(&nConnWrap{c})
@@ -163,6 +178,20 @@ func (engine *NBioBaseNetEngine) Stop() error {
 
 type nConnWrap struct {
 	*nbio.Conn
+}
+
+type bufferedReadConn struct {
+	nConnWrap
+	data []byte
+}
+
+func (c *bufferedReadConn) Read(p []byte) (int, error) {
+	n := copy(p, c.data)
+	c.data = c.data[n:]
+	if len(c.data) == 0 {
+		return n, syscall.EWOULDBLOCK
+	}
+	return n, nil
 }
 
 func (n *nConnWrap) SetSource(s interface{}) {
