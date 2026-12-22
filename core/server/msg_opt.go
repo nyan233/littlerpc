@@ -6,6 +6,7 @@ import (
 	"github.com/nyan233/littlerpc/core/common/check"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
+	"github.com/nyan233/littlerpc/core/common/inters"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/transport"
@@ -112,20 +113,19 @@ func (c *messageOpt) UseMux() bool {
 	return c.Message.First() == mux.Enabled
 }
 
-func (c *messageOpt) Check() perror.LErrorDesc {
-	err := c.checkService()
-	if err != nil {
-		return err
+func (c *messageOpt) Check(ctx *context2.Context, inputErr perror.LErrorDesc) (err perror.LErrorDesc) {
+	// 解码器和 Call4S 可能在任务池中执行，异常也必须按当前请求 ID 回包。
+	defer c.Server.processCallRecover(&err)
+	var callArgs []reflect.Value
+	if inputErr == nil {
+		callArgs, inputErr = c.checkCallArgs(ctx)
 	}
-	// 从客户端校验并获得合法的调用参数
-	callArgs, lErr := c.checkCallArgs()
-	if err := c.Server.pManager.Call4S(c.PCtx, callArgs, lErr); err != nil {
+	if err := c.Server.pManager.Call4S(c.PCtx, callArgs, inputErr); err != nil {
 		return c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, err)
 	}
-	if lErr != nil {
-		return c.Server.eHandle.LWarpErrorDesc(lErr, "arguments check failed")
+	if inputErr != nil {
+		return c.Server.eHandle.LWarpErrorDesc(inputErr, "arguments check failed")
 	}
-	c.CallArgs = callArgs
 	return nil
 }
 
@@ -144,7 +144,7 @@ func (c *messageOpt) checkService() perror.LErrorDesc {
 	return nil
 }
 
-func (c *messageOpt) checkCallArgs() (values []reflect.Value, err perror.LErrorDesc) {
+func (c *messageOpt) checkCallArgs(ctx *context2.Context) ([]reflect.Value, perror.LErrorDesc) {
 	// 去除接收者之后的输入参数长度
 	// 校验客户端传递的参数和服务端是否一致
 	iter := c.Message.PayloadsIterator()
@@ -153,25 +153,9 @@ func (c *messageOpt) checkCallArgs() (values []reflect.Value, err perror.LErrorD
 			"client input args number no equal server",
 			fmt.Sprintf("Client : %d", iter.Tail()), fmt.Sprintf("Server : %d", nInput))
 	}
-	// 哨兵条件, 过程不要求任何输入时即可以提前结束
-	if len(c.Service.ArgsType) == 0 {
-		return
-	}
 	var callArgs []reflect.Value
-	var inputStart = 1
 	if c.Service.Option.CompleteReUsage {
 		callArgs = c.Service.Pool.Get().([]reflect.Value)
-		defer func() {
-			if err != nil {
-				callArgs[0] = reflect.Value{}
-				c.Service.Pool.Put(callArgs)
-			}
-		}()
-		ctx, err := c.getContext()
-		if err != nil {
-			return nil, err
-		}
-		callArgs[0] = reflect.ValueOf(ctx)
 	} else {
 		callArgs = allocValueFromArgsType(c.Service.ArgsType, func(idx int) bool {
 			return !(idx < 1)
@@ -182,14 +166,12 @@ func (c *messageOpt) checkCallArgs() (values []reflect.Value, err perror.LErrorD
 				return allocDefaultNewFunc(arg)
 			}
 		})
-		ctx, err := c.getContext()
-		if err != nil {
-			return nil, err
-		}
-		callArgs[0] = reflect.ValueOf(ctx)
 	}
+	// 在解码前接管参数，解码失败和插件中断时也由 finishCall 统一回收。
+	c.CallArgs = callArgs
+	callArgs[0] = reflect.ValueOf(ctx)
 	iter.Reset()
-	for i := inputStart; i < len(callArgs) && iter.Next(); i++ {
+	for i := 1; i < len(callArgs) && iter.Next(); i++ {
 		callArg, err := check.UnMarshalFromUnsafe(c.Codec, iter.Take(), callArgs[i].Interface())
 		if err != nil {
 			return nil, c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrCodecMarshalError, err.Error())
@@ -235,6 +217,27 @@ func (c *messageOpt) releaseContext() {
 		c.release()
 		c.release = nil
 	}
+}
+
+// 投递前由读回调负责，投递成功后由执行调用的 goroutine 负责。
+func (c *messageOpt) finishCall() {
+	c.releaseContext()
+	if c.Message != nil {
+		c.Free()
+	}
+	c.FreePluginCtx()
+	if c.CallArgs == nil || !c.Service.Option.CompleteReUsage {
+		return
+	}
+	for _, arg := range c.CallArgs[metaDataUtil.InputOffset(c.Service):] {
+		if !arg.IsValid() {
+			return // 不复用未完整初始化的参数组
+		}
+		arg.Interface().(inters.Reset).Reset()
+	}
+	c.CallArgs[0] = reflect.Value{}
+	c.Service.Pool.Put(c.CallArgs)
+	c.CallArgs = nil
 }
 
 func (c *messageOpt) initReplyMsg(msg *message.Message, msgId uint64) {

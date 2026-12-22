@@ -4,10 +4,8 @@ import (
 	"fmt"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
-	"github.com/nyan233/littlerpc/core/common/inters"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"github.com/nyan233/littlerpc/core/common/sharedpool"
-	metaDataUtil "github.com/nyan233/littlerpc/core/common/utils/metadata"
 	error2 "github.com/nyan233/littlerpc/core/protocol/error"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
 	"github.com/nyan233/littlerpc/core/utils/convert"
@@ -73,60 +71,61 @@ func (s *Server) messageContextCancel(msgOpt *messageOpt) {
 	s.encodeAndSendMsg(msgOpt, msgOpt.Message, nil, false)
 }
 
-// 过程中的副作用会导致msgOpt.Message在调用结束之前被放回pasrser中
+// 使用任务池的调用在同一个任务中解码参数并执行业务方法。
 func (s *Server) messageCall(msgOpt *messageOpt, desc *connSourceDesc) {
 	msgId := msgOpt.Message.GetMsgId()
-	var err error
 	dispatched := false
 	defer func() {
 		if !dispatched {
-			msgOpt.releaseContext()
-			msgOpt.Free()
-			msgOpt.FreePluginCtx()
+			msgOpt.finishCall()
 		}
 	}()
-	err = msgOpt.RealPayload()
-	if err != nil {
-		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err.(error2.LErrorDesc))
+	if err := msgOpt.RealPayload(); err != nil {
+		s.handleError(msgOpt.Conn, desc.Writer, msgId, err)
 		return
 	}
-	err = msgOpt.checkService()
-	if err != nil {
-		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err.(error2.LErrorDesc))
+	if err := msgOpt.checkService(); err != nil {
+		s.handleError(msgOpt.Conn, desc.Writer, msgId, err)
 		return
 	}
-	callHandler := s.callHandleUnit
-	if msgOpt.Hijack() {
-		var ctx *context2.Context
-		ctx, err = msgOpt.getContext()
-		if err != nil {
-			s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err.(error2.LErrorDesc))
-			return
-		}
-		callHandler = func(opt *messageOpt) { s.hijackCall(opt, ctx) }
-	} else {
-		err = msgOpt.Check()
-		if err != nil {
-			s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err.(error2.LErrorDesc))
-			return
-		}
+	option := msgOpt.Service.Option
+	pooled := !option.SyncCall && !option.UseRawGoroutine
+	hijack := msgOpt.Hijack()
+	// 在读回调中按收包顺序注册，确保紧随其后的 ContextCancel 能取消排队中的调用。
+	ctx, err := msgOpt.getContext()
+	// 保留非池化调用的解码时机。上下文无效时仍通知 Call4S，不再投递。
+	if !hijack && (!pooled || err != nil) {
+		err = msgOpt.Check(ctx, err)
+	}
+	if err != nil {
+		s.handleError(msgOpt.Conn, desc.Writer, msgId, err)
+		return
 	}
 	// Once dispatched, the worker owns the call even if messageCall returns first.
 	run := func() {
-		defer msgOpt.releaseContext()
-		callHandler(msgOpt)
+		defer msgOpt.finishCall()
+		if hijack {
+			s.hijackCall(msgOpt, ctx)
+			return
+		}
+		if pooled {
+			if err := msgOpt.Check(ctx, nil); err != nil {
+				s.handleError(msgOpt.Conn, desc.Writer, msgId, err)
+				return
+			}
+		}
+		s.callHandleUnit(msgOpt)
 	}
 	switch {
-	case msgOpt.Service.Option.SyncCall:
+	case option.SyncCall:
 		dispatched = true
 		run()
-	case msgOpt.Service.Option.UseRawGoroutine:
+	case option.UseRawGoroutine:
 		dispatched = true
 		go run()
 	default:
-		err = s.taskPool.Push(msgOpt.Message.GetServiceName(), run)
-		if err != nil {
-			s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, s.eHandle.LWarpErrorDesc(errorhandler.ErrServer, err.Error()))
+		if err := s.taskPool.Push(msgOpt.Message.GetServiceName(), run); err != nil {
+			s.handleError(msgOpt.Conn, desc.Writer, msgId, s.eHandle.LWarpErrorDesc(errorhandler.ErrServer, err.Error()))
 			return
 		}
 		dispatched = true
@@ -144,21 +143,10 @@ func (s *Server) callHandleUnit(msgOpt *messageOpt) {
 	defer func() {
 		message2.ResetMsg(msg, false, true, true, 1024)
 		sharedpool.PutMessage(msg)
-		msgOpt.FreePluginCtx()
 	}()
 	callResult, cErr := s.handleCall(msgOpt.Service, msgOpt.CallArgs)
 	msgOpt.releaseContext()
 	err := s.pManager.AfterCall4S(msgOpt.PCtx, msgOpt.CallArgs, callResult, cErr)
-	// AfterCall4S()之后不会再被使用, 可以回收参数
-	if msgOpt.Service.Option.CompleteReUsage {
-		for i := metaDataUtil.InputOffset(msgOpt.Service); i < len(msgOpt.CallArgs); i++ {
-			msgOpt.CallArgs[i].Interface().(inters.Reset).Reset()
-		}
-		msgOpt.CallArgs[0] = reflect.Value{}
-		msgOpt.Service.Pool.Put(msgOpt.CallArgs)
-		// 置空, 防止放回池中时被其它goroutine重新引用而导致数据竞争, 导致难以排查
-		msgOpt.CallArgs = nil
-	}
 	if err != nil {
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msgId, err)
 		return
@@ -171,8 +159,6 @@ func (s *Server) callHandleUnit(msgOpt *messageOpt) {
 }
 
 func (s *Server) hijackCall(msgOpt *messageOpt, ctx *context2.Context) {
-	defer msgOpt.Free()
-	defer msgOpt.FreePluginCtx()
 	msgId := msgOpt.Message.GetMsgId()
 	replyMsg := sharedpool.GetMessage()
 	replyMsg.Reset()

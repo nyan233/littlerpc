@@ -69,6 +69,7 @@ type ServerPlugin2 interface {
 	// 发生的错误插件无法感知
 	Receive4S(ctx *context2.Context, msg *message.Message) perror.LErrorDesc
 	// Call4S 调用之前产生的error来自于LittleRpc本身的校验过程, 参数校验失败/反序列化失败等错误
+	// 使用任务池时在工作协程中解码参数并调用 Call4S，同一连接的不同请求也可能并发执行。
 	Call4S(ctx *context2.Context, args []reflect.Value, err perror.LErrorDesc) perror.LErrorDesc
 	// AfterCall4S 调用之后产生的错误可能来自被调用者调用了panic()但是其自身没有处理, 导致被LittleRpc捕获到了
 	// 如果是其自身返回的错误则应该在results中
