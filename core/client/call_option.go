@@ -15,6 +15,18 @@ type callConfig struct {
 
 type CallOption func(cc *callConfig)
 
+func (c *Client) newCallConfig(opts []CallOption) *callConfig {
+	cc := &callConfig{
+		Writer: c.cfg.Writer,
+		Codec:  c.cfg.Codec,
+		Packer: c.cfg.Packer,
+	}
+	for _, opt := range opts {
+		opt(cc)
+	}
+	return cc
+}
+
 func WithCallCodec(scheme string) CallOption {
 	return func(cc *callConfig) {
 		cc.Codec = codec.Get(scheme)

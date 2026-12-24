@@ -35,7 +35,7 @@ func WithDefault() Option {
 		WithPacker(message.DefaultPacker)(config)
 		WithCodec(message.DefaultCodec)(config)
 		WithNetWork(transport.DDIOTCP)(config)
-		WithMuxConnectionNumber(8)(config)
+		WithMuxConnectionNumber(1)(config)
 		WithNoStackTrace()(config)
 		WithPoolSize(0)(config)
 		WithNoMuxWriter()(config)
@@ -89,6 +89,8 @@ func WithCodec(scheme string) Option {
 	}
 }
 
+// WithMuxConnection(false) resets the per-node limit to one connection.
+// Passing true preserves the configured limit.
 func WithMuxConnection(ok bool) Option {
 	return func(config *Config) {
 		if !ok {
@@ -97,6 +99,9 @@ func WithMuxConnection(ok bool) Option {
 	}
 }
 
+// WithMuxConnectionNumber sets the number of connections per node address.
+// Calls rotate through the connections, dialing each on first use. Values
+// less than one use the default of one connection.
 func WithMuxConnectionNumber(n int) Option {
 	return func(config *Config) {
 		config.MuxConnection = n

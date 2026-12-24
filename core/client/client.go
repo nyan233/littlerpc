@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
-	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	transport2 "github.com/nyan233/littlerpc/core/common/transport"
@@ -41,10 +40,10 @@ type Client struct {
 	// 用于客户端的插件
 	pluginManager *pluginManager
 	// 错误处理接口
-	eHandle    error2.LErrors
-	ns         *ns.NameServer
-	connCache  *container2.SyncMap118[string, transport2.ConnAdapter]
-	connDialMu sync.Mutex
+	eHandle   error2.LErrors
+	ns        *ns.NameServer
+	connCache container2.SyncMap118[string, *nodeConns]
+	connMu    sync.Mutex
 }
 
 func New(opts ...Option) (*Client, error) {
@@ -52,6 +51,9 @@ func New(opts ...Option) (*Client, error) {
 	WithDefault()(config)
 	for _, v := range opts {
 		v(config)
+	}
+	if config.MuxConnection < 1 {
+		config.MuxConnection = 1
 	}
 	client := &Client{
 		cfg: config,
@@ -74,7 +76,6 @@ func New(opts ...Option) (*Client, error) {
 	client.pluginManager = newPluginManager(config.Plugins)
 	client.pluginManager.setupAll(client)
 	client.contextInitId = uint64(random.FastRand())
-	client.connCache = new(container2.SyncMap118[string, transport2.ConnAdapter])
 	// init name server
 	client.ns = ns.NewNameServer(ns.Config{
 		Storage: config.NsStorage,
@@ -128,28 +129,8 @@ func (c *Client) RawCall(service string, opts []CallOption, args ...interface{})
 }
 
 func (c *Client) request(service string, opts []CallOption, reqList, rspList []interface{}, rawResponse *[]interface{}) error {
-	var (
-		cc = &callConfig{
-			Writer: c.cfg.Writer,
-			Codec:  c.cfg.Codec,
-			Packer: c.cfg.Packer,
-		}
-		cs  *connSource
-		err error2.LErrorDesc
-	)
-	if opts != nil && len(opts) > 0 {
-		for _, opt := range opts {
-			opt(cc)
-		}
-	}
-	if cc.Addr != "" {
-		cs, err = c.takeConnSourceWithNode(ns.Node{
-			Addr:     cc.Addr,
-			Priority: 1,
-		})
-	} else {
-		cs, err = c.takeConnSource(service)
-	}
+	cc := c.newCallConfig(opts)
+	cs, err := c.acquireConn(service, cc.Addr)
 	if err != nil {
 		return err
 	}
@@ -162,32 +143,7 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 	if kind != reflect.Pointer {
 		panic(fmt.Sprintf("rsp %s type is not pointer", kind))
 	}
-	var (
-		cc = &callConfig{
-			Writer: c.cfg.Writer,
-			Codec:  c.cfg.Codec,
-			Packer: c.cfg.Packer,
-		}
-		cs  *connSource
-		err error2.LErrorDesc
-	)
-	if opts != nil && len(opts) > 0 {
-		for _, opt := range opts {
-			opt(cc)
-		}
-	}
-	if cc.Addr != "" {
-		cs, err = c.takeConnSourceWithNode(ns.Node{
-			Addr:     cc.Addr,
-			Priority: 1,
-		})
-	} else {
-		cs, err = c.takeConnSource(service)
-	}
-	if err != nil {
-		return err
-	}
-	return c.doRequest(service, cs, cc, []interface{}{ctx, req}, []interface{}{rsp}, nil)
+	return c.request(service, opts, []interface{}{ctx, req}, []interface{}{rsp}, nil)
 }
 
 func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqList, rspList []interface{}, rawResponse *[]interface{}) (err error2.LErrorDesc) {
@@ -236,42 +192,6 @@ func (c *Client) doRequest(service string, cs *connSource, cc *callConfig, reqLi
 		return err
 	}
 	return returnErr
-}
-
-func (c *Client) takeConnSource(service string) (*connSource, error2.LErrorDesc) {
-	node, err := c.ns.GetNode(service)
-	if err != nil {
-		return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, err)
-	}
-	return c.takeConnSourceWithNode(node)
-}
-
-func (c *Client) takeConnSourceWithNode(node ns.Node) (*connSource, error2.LErrorDesc) {
-	var err error
-	conn, ok := c.connCache.LoadOk(node.Addr)
-	if !ok {
-		c.connDialMu.Lock()
-		defer c.connDialMu.Unlock()
-		conn, ok = c.connCache.LoadOk(node.Addr)
-		if ok {
-			goto getConnSuccess
-		}
-		conn, err = c.engine.Client().NewConn(transport2.NetworkClientConfig{
-			ServerAddr: node.Addr,
-			KeepAlive:  c.cfg.KeepAlive,
-		})
-		if err != nil {
-			return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, err)
-		}
-		conn.SetSource(newConnSource(c.cfg.ParserFactory, conn, node))
-		c.connCache.Store(node.Addr, conn)
-	}
-getConnSuccess:
-	cs, ok := conn.Source().(*connSource)
-	if !ok {
-		return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, "target result is not connSource type")
-	}
-	return cs, nil
 }
 
 func (c *Client) Start() error {

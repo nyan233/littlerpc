@@ -2,21 +2,157 @@ package client
 
 import (
 	"errors"
-	"github.com/nyan233/littlerpc/core/common/msgparser"
-	"github.com/nyan233/littlerpc/core/common/transport"
-	"github.com/nyan233/littlerpc/core/middle/ns"
-	"github.com/nyan233/littlerpc/core/utils/random"
 	"net"
 	"sync"
 	"sync/atomic"
+
+	"github.com/nyan233/littlerpc/core/common/errorhandler"
+	"github.com/nyan233/littlerpc/core/common/msgparser"
+	"github.com/nyan233/littlerpc/core/common/transport"
+	"github.com/nyan233/littlerpc/core/middle/ns"
+	perror "github.com/nyan233/littlerpc/core/protocol/error"
+	"github.com/nyan233/littlerpc/core/utils/random"
 )
 
-// 严格来说, 这个对象不应该被释放, 它所使用的资源都应该是可被重置的
-// 当conn被关闭时, 新的conn可以复用被关闭的conn, 这个对象应该直到客户端被关闭之前
-// 一直存在于池中
+// Each address has its own rotation. The slots are fixed, but connections
+// and their parsers are allocated only when a call first selects a slot.
+type nodeConns struct {
+	next   atomic.Uint64
+	slots  []connSlot
+	active int // connected or dialing, protected by Client.connMu
+}
+
+func (p *nodeConns) pick() *connSlot {
+	if len(p.slots) == 1 {
+		return &p.slots[0]
+	}
+	return &p.slots[(p.next.Add(1)-1)%uint64(len(p.slots))]
+}
+
+type connSlot struct {
+	conn atomic.Pointer[connSource]
+	dial *pendingDial // protected by Client.connMu
+}
+
+// Calls selecting a slot while it is dialing share that attempt's result.
+// Closing done publishes both conn and err to all waiters.
+type pendingDial struct {
+	done chan struct{}
+	conn *connSource
+	err  perror.LErrorDesc
+}
+
+func (c *Client) acquireConn(service, addr string) (*connSource, perror.LErrorDesc) {
+	node := ns.Node{Addr: addr, Priority: 1}
+	if addr == "" {
+		resolved, err := c.ns.GetNode(service)
+		if err != nil {
+			return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, err)
+		}
+		node = resolved
+	}
+	return c.takeConnSourceWithNode(node)
+}
+
+func (c *Client) takeConnSourceWithNode(node ns.Node) (*connSource, perror.LErrorDesc) {
+	pool, ok := c.connCache.LoadOk(node.Addr)
+	var slot *connSlot
+	if ok {
+		slot = pool.pick()
+		if cs := slot.conn.Load(); cs != nil {
+			return cs, nil
+		}
+	}
+	return c.dialSlot(node, pool, slot)
+}
+
+func (c *Client) dialSlot(node ns.Node, pool *nodeConns, slot *connSlot) (*connSource, perror.LErrorDesc) {
+	c.connMu.Lock()
+	// The address may have lost its last connection since the fast lookup.
+	current, ok := c.connCache.LoadOk(node.Addr)
+	if !ok {
+		current = &nodeConns{slots: make([]connSlot, c.cfg.MuxConnection)}
+		c.connCache.Store(node.Addr, current)
+	}
+	if current != pool {
+		pool, slot = current, current.pick()
+	}
+	if cs := slot.conn.Load(); cs != nil {
+		c.connMu.Unlock()
+		return cs, nil
+	}
+	if d := slot.dial; d != nil {
+		c.connMu.Unlock()
+		<-d.done
+		return d.conn, d.err
+	}
+	d := &pendingDial{done: make(chan struct{})}
+	slot.dial = d
+	pool.active++
+	c.connMu.Unlock()
+
+	conn, err := c.engine.Client().NewConn(transport.NetworkClientConfig{
+		ServerAddr: node.Addr,
+		KeepAlive:  c.cfg.KeepAlive,
+	})
+	if err != nil {
+		d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, err)
+	} else {
+		cs, ok := conn.Source().(*connSource)
+		if !ok {
+			// Custom transports may return before invoking OnOpen.
+			cs = newConnSource(c.cfg.ParserFactory, conn, node)
+			conn.SetSource(cs)
+		}
+		// OnClose may run before NewConn returns. Publish the slot and its
+		// owner together, serialized with SwapNotifyChannel(nil).
+		cs.mu.Lock()
+		defer cs.mu.Unlock()
+		if cs.notifySet == nil {
+			d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed during dial")
+		} else {
+			cs.node, cs.pool, cs.slot = node, pool, slot
+			d.conn = cs
+			slot.conn.Store(cs)
+		}
+	}
+	c.connMu.Lock()
+	slot.dial = nil
+	if d.conn == nil {
+		c.releaseSlotLocked(node.Addr, pool)
+	}
+	c.connMu.Unlock()
+	close(d.done)
+	return d.conn, d.err
+}
+
+func (c *Client) releaseSlotLocked(addr string, pool *nodeConns) {
+	pool.active--
+	if pool.active == 0 {
+		c.connCache.Delete(addr)
+	}
+}
+
+// Detach before closing the socket. A late OnClose must not remove a replacement.
+func (c *Client) detachConn(cs *connSource) bool {
+	if cs.slot == nil {
+		return false
+	}
+	c.connMu.Lock()
+	defer c.connMu.Unlock()
+	if !cs.slot.conn.CompareAndSwap(cs, nil) {
+		return false
+	}
+	c.releaseSlotLocked(cs.node.Addr, cs.pool)
+	return true
+}
+
+// A new physical connection always has its own parser and pending calls.
 type connSource struct {
 	// 内嵌Conn类型使得可以作为负载均衡器的Value, 可减少一次并发map查找
 	transport.ConnAdapter
+	// message ID的起始, 开始时随机分配
+	initSeq uint64
 	// 该flag被设置为true时表示该连接已经从负载均衡器剔除, 之后的连接已经使用不到了
 	// 但是可能有连接还在使用, 所以需要OnMsg过程在处理完该连接上的所有等待者需要的报文时关闭连接
 	// 并且阻止新的通知通道的绑定, 但是不阻止新消息的写入
@@ -25,8 +161,8 @@ type connSource struct {
 	remoteAddr net.Addr
 	// 表示该连接属于哪个节点
 	node ns.Node
-	// message ID的起始, 开始时随机分配
-	initSeq uint64
+	pool *nodeConns
+	slot *connSlot
 	// 负责消息的解析
 	parser msgparser.Parser
 	mu     sync.Mutex

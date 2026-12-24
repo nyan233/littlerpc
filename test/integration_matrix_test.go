@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -17,8 +18,10 @@ import (
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
+	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
+	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	server2 "github.com/nyan233/littlerpc/core/server"
 )
 
@@ -39,6 +42,126 @@ func (s *integrationMatrixService) EchoBytes(_ *context2.Context, value []byte) 
 
 func (s *integrationMatrixService) Add(_ *context2.Context, a, b int64) (int64, error) {
 	return a + b, nil
+}
+
+func (s *integrationMatrixService) Peer(ctx *context2.Context, _ string) (string, error) {
+	return ctx.RemoteAddr.String(), nil
+}
+
+func integrationPeer(t *testing.T, c *client.Client) string {
+	t.Helper()
+	var p string
+	if err := requestWithTimeout(c, integrationServiceName+".Peer", 2, context2.Background(), "", &p); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestClientConnectionsPerNode(t *testing.T) {
+	addr := integrationTCPAddress(t)
+	startIntegrationServer(t, transport.DDIOTCP, addr)
+	for _, tc := range []struct {
+		name string
+		opts []client.Option
+		want int
+	}{
+		{"default", nil, 1},
+		{"zero", []client.Option{client.WithMuxConnectionNumber(0)}, 1},
+		{"negative", []client.Option{client.WithMuxConnectionNumber(-2)}, 1},
+		{"three", []client.Option{client.WithMuxConnectionNumber(3)}, 3},
+		{"disabled", []client.Option{client.WithMuxConnectionNumber(3), client.WithMuxConnection(false)}, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var opened atomic.Int32
+			countParsers := func(cfg *client.Config) {
+				factory := cfg.ParserFactory
+				cfg.ParserFactory = func(a msgparser.Allocator, size uint32) msgparser.Parser {
+					opened.Add(1)
+					return factory(a, size)
+				}
+			}
+			c, err := client.New(append(tc.opts, client.WithNsStorage(ns.NewFixedStorage([]string{addr})), countParsers)...)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer c.Close()
+			if opened.Load() != 0 {
+				t.Fatal("dialed before the first request")
+			}
+			first := make([]string, tc.want)
+			seen := make(map[string]bool)
+			ctx, cancel := context2.WithTimeout(context2.Background(), integrationCallTimeout)
+			defer cancel()
+			const method = integrationServiceName + ".Peer"
+			for i := 0; i < 3*tc.want; i++ {
+				var peer string
+				switch i % 3 {
+				case 0:
+					err = c.Request2(method, nil, 2, ctx, "", &peer)
+				case 1:
+					err = c.Post(method, []client.CallOption{client.WithAddr(addr)}, ctx, "", &peer)
+				case 2:
+					var replies []interface{}
+					replies, err = c.RawCall(method, nil, ctx, "")
+					if len(replies) == 1 {
+						peer, _ = replies[0].(string)
+					}
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				if i < tc.want {
+					if peer == "" || seen[peer] {
+						t.Fatalf("call %d: expected a new peer, got %q", i, peer)
+					}
+					first[i], seen[peer] = peer, true
+				} else if peer != first[i%tc.want] {
+					t.Fatalf("call %d: got %q, expected rotation through %v", i, peer, first)
+				}
+				if n := int(opened.Load()); n != len(seen) {
+					t.Fatalf("created %d parsers for %d active peers", n, len(seen))
+				}
+			}
+		})
+	}
+}
+
+// Drop one request after its waiter is bound, so its return guarantees
+// the close event was processed before the next call.
+type disconnectWriter struct {
+	msgwriter.Writer
+	drop atomic.Bool
+}
+
+func (w *disconnectWriter) Write(arg msgwriter.Argument, header byte) perror.LErrorDesc {
+	if w.drop.Swap(false) {
+		_ = arg.Conn.Close()
+		return nil
+	}
+	return w.Writer.Write(arg, header)
+}
+
+func TestClientPoolDisconnect(t *testing.T) {
+	addr := integrationTCPAddress(t)
+	startIntegrationServer(t, transport.DDIOTCP, addr)
+	w := &disconnectWriter{Writer: msgwriter.NewLRPCNoMux()}
+	c := newIntegrationClient(t, transport.DDIOTCP, addr,
+		client.WithMuxConnectionNumber(2), client.WithMessageWriter(w))
+	peer := func() string { return integrationPeer(t, c) }
+	first, second := peer(), peer()
+	w.drop.Store(true)
+	var reply string
+	err := requestWithTimeout(c, integrationServiceName+".Peer", 2, context2.Background(), "", &reply)
+	if desc, ok := err.(perror.LErrorDesc); !ok || desc.Code() != perror.ConnectionErr {
+		t.Fatalf("wanted a connection error for the interrupted call, got %v", err)
+	}
+	if got := peer(); got != second {
+		t.Fatalf("healthy peer changed from %q to %q", second, got)
+	}
+	replacement := peer()
+	if replacement == first || replacement == second || peer() != second || peer() != replacement {
+		t.Fatalf("expected replacement and healthy peer to rotate, got %q, %q, %q", first, second, replacement)
+	}
 }
 
 func integrationAddress(t *testing.T, network string) string {

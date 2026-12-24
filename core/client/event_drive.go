@@ -1,12 +1,14 @@
 package client
 
 import (
+	"io"
+	"math"
+
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/transport"
+	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/protocol/message"
-	"io"
-	"math"
 )
 
 func (c *Client) onRead(conn transport.ConnAdapter) {
@@ -99,9 +101,11 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 	}
 }
 
-func (c *Client) onOpen(_ transport.ConnAdapter) {
-	// 2023/03/14 - 新的负载均衡器设计使得connSource不需要在OnOpen()中初始化
-	return
+func (c *Client) onOpen(conn transport.ConnAdapter) {
+	// ddio 在 OnOpen 返回后即可派发读和关闭事件。
+	if conn.Source() == nil {
+		conn.SetSource(newConnSource(c.cfg.ParserFactory, conn, ns.Node{}))
+	}
 }
 
 func (c *Client) onClose(conn transport.ConnAdapter, err error) {
@@ -110,9 +114,8 @@ func (c *Client) onClose(conn transport.ConnAdapter, err error) {
 		c.logger.Error("LRPC: OnClose lookup conn failed")
 		return
 	}
-	// delete conn
-	c.connCache.Delete(cs.node.Addr)
 	oldNotify := cs.SwapNotifyChannel(nil)
+	c.detachConn(cs)
 	if oldNotify == nil {
 		c.logger.Warn("LRPC: onMessage click parse error")
 	} else {
