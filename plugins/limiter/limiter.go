@@ -18,7 +18,7 @@ func New(limit int) plugin.ServerPlugin {
 }
 
 func (l *Limiter) Event4S(ev plugin.Event) (next bool) {
-	if ev != plugin.OnMessage {
+	if ev != plugin.OnMessage && ev != plugin.OnRead {
 		return true
 	}
 	l.tb.Wait(1)
