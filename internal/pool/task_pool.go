@@ -10,7 +10,13 @@ import (
 
 const (
 	MaxTaskPoolSize = 1024 * 16
+	// 一次 OnRead 可能连续投递多条消息。队列短暂满时优先复用已有工作协程。
+	growDelay = 100 * time.Microsecond
+	// 慢任务持续积压时分批扩容，避免每增加一个工作协程都阻塞一次读回调。
+	maxGrowBatch = 32
 )
+
+var errPoolClosed = errors.New("pool already closed")
 
 type RecoverFunc func(poolId int, err interface{})
 
@@ -33,6 +39,7 @@ type DynamicTaskPool[Key Hash] struct {
 	// 最大的池大小
 	maxSize    int32
 	idleTicker *time.Ticker
+	growMu     sync.Mutex // 避免扩容时的 wg.Add 与 Stop 的 wg.Wait 并发
 	// 关闭的标志
 	closed int32
 	// 执行成功的统计
@@ -98,42 +105,73 @@ func exec[T any, T2 any, Key Hash](p *DynamicTaskPool[Key], gIndex int32, done <
 
 func (p *DynamicTaskPool[Key]) Push(key Key, fn func()) error {
 	if atomic.LoadInt32(&p.closed) == 1 {
-		return errors.New("pool already closed")
+		return errPoolClosed
 	}
 	select {
 	case p.tasks <- fn:
-		break
+		return nil
 	default:
-		// 阻塞表示buf已满, 需要扩容Goroutine
-		for {
-			oldLiveSize := atomic.LoadInt32(&p.liveSize)
-			if oldLiveSize >= p.maxSize {
-				// 已到达Goroutine上限则不扩容, 等待可用
-				p.tasks <- fn
+	}
+	done := p.ctx.Done()
+	live := atomic.LoadInt32(&p.liveSize)
+	if live < p.maxSize {
+		if live > 0 && cap(p.tasks) > 0 {
+			timer := time.NewTimer(growDelay)
+			select {
+			case p.tasks <- fn:
+				timer.Stop()
 				return nil
-			}
-			if atomic.CompareAndSwapInt32(&p.liveSize, oldLiveSize, oldLiveSize+1) {
-				p.wg.Add(1)
-				go func() {
-					p.idleTicker.Reset(time.Second * 90)
-					exec[time.Time, struct{}](p, oldLiveSize+1, p.idleTicker.C, p.ctx.Done())
-				}()
-				p.tasks <- fn
-				return nil
-			} else {
-				// retry
-				continue
+			case <-done:
+				timer.Stop()
+				return errPoolClosed
+			case <-timer.C:
 			}
 		}
+		p.grow()
 	}
-	return nil
+	select {
+	case p.tasks <- fn:
+		return nil
+	case <-done:
+		return errPoolClosed
+	}
+}
+
+func (p *DynamicTaskPool[Key]) grow() {
+	p.growMu.Lock()
+	defer p.growMu.Unlock()
+	remaining := p.maxSize - atomic.LoadInt32(&p.liveSize)
+	queued := len(p.tasks)
+	if atomic.LoadInt32(&p.closed) != 0 || remaining <= 0 || queued < cap(p.tasks) {
+		return
+	}
+	n := int32(queued)
+	if n == 0 { // 无缓冲队列只需接收当前投递
+		n = 1
+	}
+	if n > maxGrowBatch {
+		n = maxGrowBatch
+	}
+	if n > remaining {
+		n = remaining
+	}
+	last := atomic.AddInt32(&p.liveSize, n)
+	p.wg.Add(int(n))
+	p.idleTicker.Reset(90 * time.Second)
+	for i := int32(0); i < n; i++ {
+		go exec[time.Time, struct{}](p, last-i, p.idleTicker.C, p.ctx.Done())
+	}
 }
 
 func (p *DynamicTaskPool[Key]) Stop() error {
+	p.growMu.Lock()
 	if !atomic.CompareAndSwapInt32(&p.closed, 0, 1) {
-		return errors.New("pool already closed")
+		p.growMu.Unlock()
+		return errPoolClosed
 	}
+	p.idleTicker.Stop()
 	p.cancelFn()
+	p.growMu.Unlock()
 	p.wg.Wait()
 	return nil
 }

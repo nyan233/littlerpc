@@ -25,6 +25,46 @@ func TestTaskPool(t *testing.T) {
 	})
 }
 
+func TestTaskPoolStopUnblocksPush(t *testing.T) {
+	const workers, capacity, producers = 3, 1, 32
+	p := NewTaskPool[int64](capacity, 1, workers, nil)
+	resume := make(chan struct{})
+	submitted := make(chan error, producers)
+	for i := 0; i < producers; i++ {
+		go func() { submitted <- p.Push(0, func() { <-resume }) }()
+	}
+
+	deadline := time.After(3 * time.Second)
+	checkPush := func(want error) {
+		t.Helper()
+		select {
+		case err := <-submitted:
+			if err != want {
+				t.Errorf("Push returned %v, want %v", err, want)
+			}
+		case <-deadline:
+			close(resume)
+			t.Fatal("timed out waiting for Push")
+		}
+	}
+	// Hold every worker. Only one more task can fit in the queue.
+	for i := 0; i < workers+capacity; i++ {
+		checkPush(nil)
+	}
+	if p.LiveSize() != workers || p.BufSize() != capacity {
+		t.Errorf("workers=%d queued=%d", p.LiveSize(), p.BufSize())
+	}
+	stopped := make(chan error, 1)
+	go func() { stopped <- p.Stop() }()
+	for i := workers + capacity; i < producers; i++ {
+		checkPush(errPoolClosed)
+	}
+	close(resume)
+	if err := <-stopped; err != nil {
+		t.Fatal(err)
+	}
+}
+
 func testPool(t *testing.T, pool TaskPool[int64]) {
 	t.Helper()
 	t.Cleanup(func() {
