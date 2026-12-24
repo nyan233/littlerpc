@@ -33,6 +33,8 @@ type Config struct {
 	Codec codec.Codec
 	// 每个节点地址按需建立的连接数，默认 1。每条连接都能并发处理多个请求。
 	MuxConnection int
+	// 连接上最后一个调用结束后，允许空闲的时间。非正值关闭空闲回收。
+	IdleConnTimeout time.Duration
 	// name server storage
 	NsStorage ns.Storage
 	// name scheme, hash/random/consistent-hash

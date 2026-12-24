@@ -134,6 +134,9 @@ func (c *Client) request(service string, opts []CallOption, reqList, rspList []i
 	if err != nil {
 		return err
 	}
+	if c.cfg.IdleConnTimeout > 0 {
+		defer c.endCall(cs)
+	}
 	return c.doRequest(service, cs, cc, reqList, rspList, rawResponse)
 }
 

@@ -5,6 +5,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
@@ -51,7 +52,16 @@ func (c *Client) acquireConn(service, addr string) (*connSource, perror.LErrorDe
 		}
 		node = resolved
 	}
-	return c.takeConnSourceWithNode(node)
+	for {
+		cs, err := c.takeConnSourceWithNode(node)
+		if err != nil {
+			return nil, err
+		}
+		// 空闲回收可能先一步取走连接，只允许在执行插件和写入之前重新选择。
+		if c.cfg.IdleConnTimeout <= 0 || cs.beginCall() {
+			return cs, nil
+		}
+	}
 }
 
 func (c *Client) takeConnSourceWithNode(node ns.Node) (*connSource, perror.LErrorDesc) {
@@ -147,10 +157,62 @@ func (c *Client) detachConn(cs *connSource) bool {
 	return true
 }
 
+// Cover the entire call, including encoding before the waiter is registered.
+func (cs *connSource) beginCall() bool {
+	for n := cs.calls.Load(); n >= 0; n = cs.calls.Load() {
+		if cs.calls.CompareAndSwap(n, n+1) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c *Client) endCall(cs *connSource) {
+	// Only the transition to zero must serialize with the timer callback.
+	for n := cs.calls.Load(); n > 1; n = cs.calls.Load() {
+		if cs.calls.CompareAndSwap(n, n-1) {
+			return
+		}
+	}
+	cs.mu.Lock()
+	defer cs.mu.Unlock()
+	if cs.calls.Add(-1) != 0 || cs.notifySet == nil {
+		return
+	}
+	d := c.cfg.IdleConnTimeout
+	cs.idleDeadline = time.Now().Add(d)
+	// Leave the timer alone on reuse. Only its callback needs to reschedule.
+	if cs.idleTimer == nil {
+		cs.idleTimer = time.AfterFunc(d, func() { c.expireIdle(cs) })
+	}
+}
+
+func (c *Client) expireIdle(cs *connSource) {
+	cs.mu.Lock()
+	if cs.notifySet == nil || cs.calls.Load() != 0 {
+		cs.idleTimer = nil
+		cs.mu.Unlock()
+		return
+	}
+	if left := time.Until(cs.idleDeadline); left > 0 {
+		cs.idleTimer.Reset(left)
+		cs.mu.Unlock()
+		return
+	}
+	cs.idleTimer = nil
+	// A request may have selected this connection while the timer was running.
+	removed := cs.calls.CompareAndSwap(0, -1) && c.detachConn(cs)
+	cs.mu.Unlock()
+	if removed {
+		_ = cs.Close()
+	}
+}
+
 // A new physical connection always has its own parser and pending calls.
 type connSource struct {
 	// 内嵌Conn类型使得可以作为负载均衡器的Value, 可减少一次并发map查找
 	transport.ConnAdapter
+	calls atomic.Int64 // active calls, or -1 once retired by the idle timer
 	// message ID的起始, 开始时随机分配
 	initSeq uint64
 	// 该flag被设置为true时表示该连接已经从负载均衡器剔除, 之后的连接已经使用不到了
@@ -168,6 +230,9 @@ type connSource struct {
 	mu     sync.Mutex
 	// 用于事件循环读取完毕的通知
 	notifySet map[uint64]chan Complete
+	// Protected by mu. The idle period starts when the last caller leaves.
+	idleDeadline time.Time
+	idleTimer    *time.Timer
 }
 
 func newConnSource(msgFactory msgparser.Factory, conn transport.ConnAdapter, node ns.Node) *connSource {
@@ -188,6 +253,10 @@ func (lc *connSource) GetMsgId() uint64 {
 
 func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uint64]chan Complete {
 	lc.mu.Lock()
+	if notify == nil && lc.idleTimer != nil {
+		lc.idleTimer.Stop()
+		lc.idleTimer = nil
+	}
 	old := lc.notifySet
 	lc.notifySet = notify
 	lc.mu.Unlock()

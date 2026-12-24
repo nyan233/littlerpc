@@ -36,6 +36,7 @@ func WithDefault() Option {
 		WithCodec(message.DefaultCodec)(config)
 		WithNetWork(transport.DDIOTCP)(config)
 		WithMuxConnectionNumber(1)(config)
+		WithIdleConnTimeout(time.Minute)(config)
 		WithNoStackTrace()(config)
 		WithPoolSize(0)(config)
 		WithNoMuxWriter()(config)
@@ -105,6 +106,14 @@ func WithMuxConnection(ok bool) Option {
 func WithMuxConnectionNumber(n int) Option {
 	return func(config *Config) {
 		config.MuxConnection = n
+	}
+}
+
+// WithIdleConnTimeout closes a connection when it has had no active RPCs for d.
+// The default is one minute. A non-positive duration disables idle cleanup.
+func WithIdleConnTimeout(d time.Duration) Option {
+	return func(config *Config) {
+		config.IdleConnTimeout = d
 	}
 }
 

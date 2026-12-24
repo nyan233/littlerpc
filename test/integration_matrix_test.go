@@ -21,7 +21,9 @@ import (
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
+	"github.com/nyan233/littlerpc/core/middle/plugin"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
+	"github.com/nyan233/littlerpc/core/protocol/message"
 	server2 "github.com/nyan233/littlerpc/core/server"
 )
 
@@ -45,6 +47,11 @@ func (s *integrationMatrixService) Add(_ *context2.Context, a, b int64) (int64, 
 }
 
 func (s *integrationMatrixService) Peer(ctx *context2.Context, _ string) (string, error) {
+	return ctx.RemoteAddr.String(), nil
+}
+
+func (s *integrationMatrixService) SlowPeer(ctx *context2.Context, delay time.Duration) (string, error) {
+	time.Sleep(delay)
 	return ctx.RemoteAddr.String(), nil
 }
 
@@ -162,6 +169,141 @@ func TestClientPoolDisconnect(t *testing.T) {
 	if replacement == first || replacement == second || peer() != second || peer() != replacement {
 		t.Fatalf("expected replacement and healthy peer to rotate, got %q, %q, %q", first, second, replacement)
 	}
+}
+
+type peerCloses struct {
+	plugin.AbstractServer
+	closed chan struct{}
+}
+
+func (p *peerCloses) Event4S(event plugin.Event) bool {
+	if event == plugin.OnClose {
+		p.closed <- struct{}{}
+	}
+	return true
+}
+
+func (p *peerCloses) wait(t *testing.T) {
+	t.Helper()
+	select {
+	case <-p.closed:
+	case <-time.After(integrationCallTimeout):
+		t.Fatal("server did not observe a connection close")
+	}
+}
+
+func TestClientIdlePool(t *testing.T) {
+	for _, network := range []string{transport.DDIOTCP, transport.DDIOUDS} {
+		t.Run(network, func(t *testing.T) {
+			addr := integrationAddress(t, network)
+			peers := &peerCloses{closed: make(chan struct{}, 8)}
+			startIntegrationServer(t, network, addr, server2.WithPlugin(peers))
+			peers.wait(t) // waitForIntegrationServer's probe
+			c := newIntegrationClient(t, network, addr,
+				client.WithMuxConnectionNumber(2), client.WithIdleConnTimeout(60*time.Millisecond))
+			assertIntegrationEcho(t, c, "one")
+			assertIntegrationEcho(t, c, "two")
+			// Both physical connections should disappear without any new calls.
+			peers.wait(t)
+			peers.wait(t)
+			assertIntegrationEcho(t, c, "reconnected")
+		})
+	}
+}
+
+func TestClientIdleWhileAwaitingReply(t *testing.T) {
+	const timeout = 100 * time.Millisecond
+	addr := integrationTCPAddress(t)
+	peers := &peerCloses{closed: make(chan struct{}, 8)}
+	startIntegrationServer(t, transport.DDIOTCP, addr, server2.WithPlugin(peers))
+	peers.wait(t)
+	c := newIntegrationClient(t, transport.DDIOTCP, addr,
+		client.WithMuxConnectionNumber(2), client.WithIdleConnTimeout(timeout))
+	// Arm both timers, then reuse the first connection for a slow request.
+	first := integrationPeer(t, c)
+	assertIntegrationEcho(t, c, "other connection")
+	var slow string
+	if err := requestWithTimeout(c, integrationServiceName+".SlowPeer", 2, context2.Background(), 3*timeout, &slow); err != nil {
+		t.Fatal(err)
+	}
+	if slow != first {
+		t.Fatalf("expected to reuse %s, got %s", first, slow)
+	}
+	peers.wait(t) // the idle sibling
+	select {
+	case <-peers.closed:
+		t.Fatal("slow request did not get a fresh idle interval after its reply")
+	case <-time.After(timeout / 3):
+	}
+	peers.wait(t) // the first connection is now idle, too
+}
+
+func TestClientIdleTimeoutDisabled(t *testing.T) {
+	addr := integrationTCPAddress(t)
+	startIntegrationServer(t, transport.DDIOTCP, addr)
+	c := newIntegrationClient(t, transport.DDIOTCP, addr,
+		client.WithMuxConnectionNumber(1), client.WithIdleConnTimeout(0))
+	first := integrationPeer(t, c)
+	time.Sleep(100 * time.Millisecond)
+	next := integrationPeer(t, c)
+	if first != next {
+		t.Fatalf("idle timeout disabled, peer changed from %s to %s", first, next)
+	}
+}
+
+type pauseBeforeSend struct {
+	plugin.AbstractClient
+	started chan struct{}
+	resume  chan struct{}
+}
+
+func (p *pauseBeforeSend) Request4C(_ *context2.Context, _ []interface{}, m *message.Message) perror.LErrorDesc {
+	if m.GetServiceName() == integrationServiceName+".Peer" {
+		close(p.started)
+		<-p.resume
+	}
+	return nil
+}
+
+func TestClientIdleDuringRequestSetup(t *testing.T) {
+	const timeout = 60 * time.Millisecond
+	addr := integrationTCPAddress(t)
+	peers := &peerCloses{closed: make(chan struct{}, 8)}
+	startIntegrationServer(t, transport.DDIOTCP, addr, server2.WithPlugin(peers))
+	peers.wait(t)
+	pause := &pauseBeforeSend{started: make(chan struct{}), resume: make(chan struct{})}
+	c := newIntegrationClient(t, transport.DDIOTCP, addr, client.WithMuxConnectionNumber(1),
+		client.WithIdleConnTimeout(timeout), client.WithPlugin(pause))
+	assertIntegrationEcho(t, c, "warm up")
+	done := make(chan error, 1)
+	go func() {
+		var peer string
+		done <- c.Post(integrationServiceName+".Peer", nil, context2.Background(), "", &peer)
+	}()
+	select {
+	case <-pause.started:
+	case <-time.After(integrationCallTimeout):
+		close(pause.resume)
+		t.Fatal("request did not reach the plugin")
+	}
+	// This call completes while the first has selected the same connection
+	// but has not registered a response waiter yet.
+	assertIntegrationEcho(t, c, "overlap")
+	select {
+	case <-peers.closed:
+		t.Error("connection closed while a call was preparing its request")
+	case <-time.After(2 * timeout):
+	}
+	close(pause.resume)
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(integrationCallTimeout):
+		t.Fatal("paused call did not complete")
+	}
+	peers.wait(t)
 }
 
 func integrationAddress(t *testing.T, network string) string {
