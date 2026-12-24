@@ -2,12 +2,12 @@ package container
 
 import (
 	"fmt"
-	"github.com/nyan233/littlerpc/core/common/inters"
-	"github.com/nyan233/littlerpc/core/utils/random"
-	"github.com/stretchr/testify/assert"
 	"math"
 	"net"
 	"testing"
+
+	"github.com/nyan233/littlerpc/core/common/inters"
+	"github.com/stretchr/testify/assert"
 )
 
 var (
@@ -27,18 +27,21 @@ type SliceTester interface {
 }
 
 func TestSliceGeneric(t *testing.T) {
-	var gs Slice[byte] = genSeqNumOnByte(1000)
-	var rs ByteSlice = genSeqNumOnByte(1000)
-	testSlice(t, &gs)
-	testSlice(t, &rs)
+	t.Run("generic", func(t *testing.T) { testSlice(t, new(Slice[byte])) })
+	t.Run("bytes", func(t *testing.T) { testSlice(t, new(ByteSlice)) })
 }
 
 func testSlice(t *testing.T, inter SliceTester) {
-	inter.AppendS(100)
+	all := make([]byte, math.MaxUint8+1)
+	for i := range all {
+		all[i] = byte(i)
+	}
+	inter.Append(all)
+	inter.AppendS(0, math.MaxUint8)
 	inter.AppendSingle(101)
-	inter.Append(genSeqNumOnByte(10))
+	assert.Equal(t, len(all)+3, inter.Len())
 	inter.Unique()
-	assert.LessOrEqual(t, inter.Len(), math.MaxUint8)
+	assert.Equal(t, len(all), inter.Len())
 	assert.True(t, inter.Available())
 	inter.Reset()
 	assert.False(t, inter.Available())
@@ -81,15 +84,6 @@ func BenchmarkConcurrentArray(b *testing.B) {
 			}
 		})
 	})
-}
-
-func genSeqNumOnByte(n int) []byte {
-	seq := random.GenSequenceNumberOnMathRand(n)
-	seqByte := make([]byte, n)
-	for k, v := range seq {
-		seqByte[k] = byte(v)
-	}
-	return seqByte
 }
 
 func BenchmarkSliceUnique(b *testing.B) {
