@@ -81,8 +81,8 @@ type ServerPlugin2 interface {
 }
 
 type ClientPlugin2 interface {
-	// Request4C 在编码前接收业务参数。
-	// Post 保留请求类型，业务参数为 []byte 时传入 *[]byte。
+	// Request4C 在编码前接收业务参数。PostWithBytes 传入 []byte。
+	// Post 保留请求类型，只有业务参数为 []byte 时传入 *[]byte，以便区分透传请求。
 	// Request2 和 RawCall 传入 []any，首项为 RPC 上下文。
 	Request4C(ctx *context2.Context, args any, msg *message.Message) perror.LErrorDesc
 	// Send4C 发送之前产生的错误, 主要来自于序列化, 遇到不能序列化的数据时会产生一个错误
@@ -91,7 +91,7 @@ type ClientPlugin2 interface {
 	AfterSend4C(ctx *context2.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc
 	// Receive4C 接收消息时产生的错误来自于后台负责接收处理消息的异步过程
 	Receive4C(ctx *context2.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc
-	// AfterReceive4C 接收业务结果和调用错误。Post 传入响应指针。
+	// AfterReceive4C 接收业务结果和调用错误。Post 传入响应指针，PostWithBytes 传入 []byte。
 	// Request2 传入由响应指针组成的 []any，RawCall 传入动态解码后的 []any。
 	AfterReceive4C(ctx *context2.Context, results any, err perror.LErrorDesc) perror.LErrorDesc
 }

@@ -174,3 +174,25 @@ func (c *Client) RawCall(service string, opts []CallOption, args ...interface{})
 	}
 	return results, err
 }
+
+// PostWithBytes 将已编码的 req 作为唯一业务参数发送，返回解压后的业务响应字节。
+// req 的格式须与选用的 Codec 一致。响应由调用方持有，无业务返回值或载荷为空时返回 nil。
+// 服务端返回多个业务值或调用失败时返回 nil 和错误。
+func (c *Client) PostWithBytes(service string, opts []CallOption, ctx *context2.Context, req []byte) ([]byte, error) {
+	rpc, err := c.newCall(service, opts)
+	if err != nil {
+		return nil, err
+	}
+	defer rpc.release()
+	if rpc.pluginCtx != nil {
+		if err := c.pluginManager.Request4C(rpc.pluginCtx, req, rpc.request); err != nil {
+			return nil, err
+		}
+	}
+	rpc.setContext(ctx)
+	rpc.request.AppendPayloads(req)
+	if err := rpc.exchange(); err != nil {
+		return nil, err
+	}
+	return rpc.readBytes()
+}

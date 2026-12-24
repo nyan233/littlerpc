@@ -141,6 +141,28 @@ func (rpc *call) decodeValue(data []byte, dst any) perror.LErrorDesc {
 	return nil
 }
 
+func (rpc *call) readBytes() ([]byte, perror.LErrorDesc) {
+	iter := rpc.response.PayloadsIterator()
+	var data []byte
+	var err perror.LErrorDesc
+	if iter.Tail() > 1 {
+		err = rpc.client.eHandle.LWarpErrorDesc(errorhandler.ErrClient, "unexpected RPC response value")
+	} else {
+		err = rpc.client.handleReturnError(rpc.response)
+		if iter.Next() && (err == nil || rpc.pluginCtx != nil) {
+			// 解析器会回收响应消息，调用方需要独立的字节切片。
+			data = append([]byte(nil), iter.Take()...)
+		}
+	}
+	if rpc.pluginCtx != nil {
+		err = rpc.afterReceive(data, err)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 // Receive4C 接收传输和解压错误，解码及业务错误交给 AfterReceive4C。
 func (rpc *call) receive(err perror.LErrorDesc) perror.LErrorDesc {
 	if pErr := rpc.client.pluginManager.Receive4C(rpc.pluginCtx, rpc.response, err); pErr != nil {

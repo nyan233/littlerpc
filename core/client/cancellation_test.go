@@ -61,7 +61,8 @@ func TestCancelWithoutReply(t *testing.T) {
 	})
 	done := make(chan error, 1)
 	go func() {
-		done <- c.Request2("wait", opts, 1, rpcctx.NewContext(ctx))
+		_, err := c.PostWithBytes("wait", opts, rpcctx.NewContext(ctx), []byte(`{}`))
+		done <- err
 	}()
 	select {
 	case err := <-done:
