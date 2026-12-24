@@ -42,7 +42,7 @@ func (p *pluginManager) FreeContext(ctx *context2.Context) {
 	p.ctxPool.Put(ctx)
 }
 
-func (p *pluginManager) Request4C(ctx *context2.Context, args []interface{}, msg *message.Message) perror.LErrorDesc {
+func (p *pluginManager) Request4C(ctx *context2.Context, args any, msg *message.Message) perror.LErrorDesc {
 	for _, p := range p.plugins {
 		if err := p.Request4C(ctx, args, msg); err != nil {
 			return err
@@ -78,7 +78,7 @@ func (p *pluginManager) Receive4C(ctx *context2.Context, msg *message.Message, e
 	return nil
 }
 
-func (p *pluginManager) AfterReceive4C(ctx *context2.Context, results []interface{}, err perror.LErrorDesc) perror.LErrorDesc {
+func (p *pluginManager) AfterReceive4C(ctx *context2.Context, results any, err perror.LErrorDesc) perror.LErrorDesc {
 	for _, p := range p.plugins {
 		if err := p.AfterReceive4C(ctx, results, err); err != nil {
 			return err

@@ -3,8 +3,6 @@ package client
 import (
 	"context"
 	"errors"
-	"github.com/nyan233/littlerpc/core/container"
-	"github.com/nyan233/littlerpc/core/middle/plugin"
 	"sync"
 	"testing"
 	"time"
@@ -15,7 +13,9 @@ import (
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/transport"
+	"github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/middle/ns"
+	"github.com/nyan233/littlerpc/core/middle/plugin"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 )
@@ -25,24 +25,28 @@ type testWriter func(*message.Message) perror.LErrorDesc
 func (w testWriter) Write(arg msgwriter.Argument, _ byte) perror.LErrorDesc { return w(arg.Message) }
 func (w testWriter) Reset()                                                 {}
 
-func testCall() (*Client, *connSource, *callConfig) {
+func testCall() (*Client, *connSource, []CallOption) {
 	cfg := new(Config)
 	WithDefault()(cfg)
-	c := &Client{logger: logger.NilLogger{}, eHandle: errorhandler.New(), pluginManager: newPluginManager(nil)}
+	cfg.IdleConnTimeout = 0
+	c := &Client{cfg: cfg, logger: logger.NilLogger{}, eHandle: errorhandler.New(), pluginManager: newPluginManager(nil)}
 	conn := new(transport.NilConn)
 	cs := newConnSource(msgparser.NewLRPCTrait, conn, ns.Node{})
 	conn.SetSource(cs)
-	return c, cs, &callConfig{Codec: cfg.Codec, Packer: cfg.Packer}
+	pool := &nodeConns{slots: make([]connSlot, 1)}
+	pool.slots[0].conn.Store(cs)
+	c.connCache.Store("test", pool)
+	return c, cs, []CallOption{WithAddr("test")}
 }
 
 func TestCancelWithoutReply(t *testing.T) {
-	c, cs, cc := testCall()
+	c, cs, opts := testCall()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var id uint64
 	var cid string
 	var cancels int
-	cc.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
+	c.cfg.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
 		switch msg.GetMsgType() {
 		case message.Call:
 			id, cid = msg.GetMsgId(), msg.MetaData.Load(message.ContextId)
@@ -56,7 +60,9 @@ func TestCancelWithoutReply(t *testing.T) {
 		return nil
 	})
 	done := make(chan error, 1)
-	go func() { done <- c.doRequest("wait", cs, cc, []interface{}{rpcctx.NewContext(ctx)}, nil, nil) }()
+	go func() {
+		done <- c.Request2("wait", opts, 1, rpcctx.NewContext(ctx))
+	}()
 	select {
 	case err := <-done:
 		if !errors.Is(err, context.Canceled) || cancels != 1 || cs.HaveNWait() != 0 {
@@ -71,9 +77,9 @@ func TestCancelWithoutReply(t *testing.T) {
 }
 
 func TestWriteFailureRemovesWaiter(t *testing.T) {
-	c, cs, cc := testCall()
-	cc.Writer = testWriter(func(*message.Message) perror.LErrorDesc { return errorhandler.ErrConnection })
-	err := c.doRequest("fail", cs, cc, []interface{}{rpcctx.Background()}, nil, nil)
+	c, cs, opts := testCall()
+	c.cfg.Writer = testWriter(func(*message.Message) perror.LErrorDesc { return errorhandler.ErrConnection })
+	err := c.Request2("fail", opts, 1, rpcctx.Background())
 	if err == nil || cs.HaveNWait() != 0 {
 		t.Fatalf("write failed: %v, pending: %d", err, cs.HaveNWait())
 	}
@@ -99,20 +105,20 @@ func deliver(t *testing.T, c *Client, cs *connSource, id uint64, kind byte) {
 }
 
 func TestCancelLateReplyAndReuse(t *testing.T) {
-	c, cs, cc := testCall()
+	c, cs, opts := testCall()
 	parser := &countingParser{Parser: cs.parser}
 	cs.parser = parser
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var id uint64
-	cc.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
+	c.cfg.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
 		if msg.GetMsgType() == message.Call {
 			id = msg.GetMsgId()
 			cancel()
 		}
 		return nil
 	})
-	err := c.doRequest("wait", cs, cc, []interface{}{rpcctx.NewContext(ctx)}, nil, nil)
+	err := c.Request2("wait", opts, 1, rpcctx.NewContext(ctx))
 	if !errors.Is(err, context.Canceled) {
 		t.Fatal(err)
 	}
@@ -121,11 +127,11 @@ func TestCancelLateReplyAndReuse(t *testing.T) {
 	if parser.freed != 2 {
 		t.Fatal("late frames not released")
 	}
-	cc.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
+	c.cfg.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
 		deliver(t, c, cs, msg.GetMsgId(), message.Return)
 		return nil
 	})
-	if err := c.doRequest("next", cs, cc, []interface{}{rpcctx.Background()}, nil, nil); err != nil || parser.freed != 3 {
+	if err := c.Request2("next", opts, 1, rpcctx.Background()); err != nil || parser.freed != 3 {
 		t.Fatal("connection reuse failed", err)
 	}
 }
@@ -138,14 +144,14 @@ func (*rejectAfterSend) AfterSend4C(_ *rpcctx.Context, _ *message.Message, _ per
 
 func TestCancelAfterReplyClaim(t *testing.T) {
 	for _, reject := range []bool{false, true} {
-		c, cs, cc := testCall()
+		c, cs, opts := testCall()
 		if reject {
 			c.pluginManager = newPluginManager([]plugin.ClientPlugin{new(rejectAfterSend)})
 		}
 		parser := &countingParser{Parser: cs.parser}
 		cs.parser = parser
 		ctx, cancel := context.WithCancel(context.Background())
-		cc.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
+		c.cfg.Writer = testWriter(func(msg *message.Message) perror.LErrorDesc {
 			if msg.GetMsgType() != message.Call {
 				t.Fatal("cancel after reply")
 			}
@@ -153,7 +159,7 @@ func TestCancelAfterReplyClaim(t *testing.T) {
 			cancel()
 			return nil
 		})
-		err := c.doRequest("wait", cs, cc, []interface{}{rpcctx.NewContext(ctx)}, nil, nil)
+		err := c.Request2("wait", opts, 1, rpcctx.NewContext(ctx))
 		cancel()
 		if (err != nil) != reject || parser.freed != 1 || cs.HaveNWait() != 0 {
 			t.Fatalf("reject=%v err=%v freed=%d", reject, err, parser.freed)
@@ -197,13 +203,13 @@ func (o *cancellationObserver) Receive4C(_ *rpcctx.Context, _ *message.Message, 
 }
 
 func TestCancelledBeforeSend(t *testing.T) {
-	c, cs, cc := testCall()
+	c, cs, opts := testCall()
 	observer := new(cancellationObserver)
 	c.pluginManager = newPluginManager([]plugin.ClientPlugin{observer})
 	ctx, cancel := context.WithDeadline(context.Background(), time.Now().Add(-time.Second))
 	defer cancel()
-	cc.Writer = testWriter(func(*message.Message) perror.LErrorDesc { t.Fatal("sent expired call"); return nil })
-	err := c.doRequest("wait", cs, cc, []interface{}{rpcctx.NewContext(ctx)}, nil, nil)
+	c.cfg.Writer = testWriter(func(*message.Message) perror.LErrorDesc { t.Fatal("sent expired call"); return nil })
+	err := c.Request2("wait", opts, 1, rpcctx.NewContext(ctx))
 	if !errors.Is(err, context.DeadlineExceeded) || observer.err != err || cs.HaveNWait() != 0 {
 		t.Fatalf("got %v, plugin got %v", err, observer.err)
 	}

@@ -1,234 +1,164 @@
 package client
 
 import (
-	context2 "github.com/nyan233/littlerpc/core/common/context"
+	"math"
+	"strconv"
+
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/common/utils/debug"
-	error2 "github.com/nyan233/littlerpc/core/protocol/error"
+	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 	"github.com/nyan233/littlerpc/core/utils/convert"
-	"math"
-	"strconv"
-	"sync/atomic"
 )
 
-func (c *Client) handleReturnError(msg *message.Message) error2.LErrorDesc {
-	var errCode int
-	var err error
-	if errCodeStr := msg.MetaData.Load(message.ErrorCode); errCodeStr == "" {
-		errCode = error2.Success
-	} else {
-		errCode, err = strconv.Atoi(errCodeStr)
-		if err != nil {
-			return error2.LWarpStdError(errorhandler.ErrClient, err.Error())
-		}
-	}
-	// Success表示无错误
-	if errCode == error2.Success {
-		return nil
-	}
-	var errMessage string
-	if errMessage = msg.MetaData.Load(message.ErrorMessage); errCode == errorhandler.Success.Code() && errMessage == "" {
-		errMessage = errorhandler.Success.Message()
-	}
-	desc := c.eHandle.LNewErrorDesc(errCode, errMessage)
-	moresBinStr := msg.MetaData.Load(message.ErrorMore)
-	if moresBinStr != "" {
-		err := desc.UnmarshalMores(convert.StringToBytes(moresBinStr))
-		if err != nil {
-			return c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, err.Error())
-		}
-	}
-	return desc
-}
-
-func (c *Client) processReqList(cc *callConfig, reqList []interface{}, msg *message.Message, ctxId *uint64) (*context2.Context, error2.LErrorDesc) {
-	ctx := reqList[0].(*context2.Context)
-	if ctx.Done() != nil {
-		*ctxId = c.getContextId()
-	}
-	ctx.Header.Range(func(k string, v string) (next bool) {
-		if k != message.ContextId {
-			msg.MetaData.Store(k, v)
-		}
-		return true
-	})
-	for _, v := range reqList[1:] {
-		bytes, err := cc.Codec.Marshal(v)
-		if err != nil {
-			return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrCodecMarshalError,
-				"client error", err.Error())
-		}
-		msg.AppendPayloads(bytes)
-	}
-	return ctx, nil
-}
-
-func (c *Client) processRsp(cc *callConfig, msg *message.Message, rspList []interface{}) error2.LErrorDesc {
-	// 没有参数布局则表示该过程之后一个error类型的返回值
-	// 但error是不在返回值列表中处理的
-	for iter := msg.PayloadsIterator(); iter.Next(); {
-		if len(rspList) == 0 {
-			return c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, "unexpected RPC response value")
-		}
-		var (
-			rspBytes = iter.Take()
-			err      error
-		)
-		if len(rspBytes) == 0 {
-			rspList = rspList[1:]
-			continue
-		}
-		err = cc.Codec.Unmarshal(rspBytes, rspList[0])
-		if err != nil {
-			return c.eHandle.LWarpErrorDesc(errorhandler.ErrCodecUnMarshalError, "cc.Codec.Unmarshal failed", err.Error())
-		}
-		rspList = rspList[1:]
-	}
-	return c.handleReturnError(msg)
-}
-
-func (c *Client) processRawResponse(cc *callConfig, msg *message.Message) ([]interface{}, error2.LErrorDesc) {
-	var replies []interface{}
-	for iter := msg.PayloadsIterator(); iter.Next(); {
-		var reply interface{}
-		if data := iter.Take(); len(data) != 0 {
-			if err := cc.Codec.Unmarshal(data, &reply); err != nil {
-				return nil, c.eHandle.LWarpErrorDesc(errorhandler.ErrCodecUnMarshalError, "cc.Codec.Unmarshal failed", err.Error())
-			}
-		}
-		replies = append(replies, reply)
-	}
-	return replies, c.handleReturnError(msg)
-}
-
 type callContextError struct {
-	error2.LErrorDesc
+	perror.LErrorDesc
 	cause error
 }
 
 func (e *callContextError) Unwrap() error { return e.cause }
 
-func (c *Client) contextError(cause error) error2.LErrorDesc {
-	return &callContextError{c.eHandle.LNewErrorDesc(error2.ClientError, cause.Error()), cause}
+func (c *Client) contextError(cause error) perror.LErrorDesc {
+	return &callContextError{c.eHandle.LNewErrorDesc(perror.ClientError, cause.Error()), cause}
 }
 
-func (c *Client) sendMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, cctx *context2.Context, ctxId uint64, req *message.Message, callback func(rsp *message.Message)) (err error2.LErrorDesc) {
-	if cause := cctx.Err(); cause != nil {
-		// Request4C has already run. Report this terminal result even though
-		// cancellation happened before the call was sent.
-		err = c.contextError(cause)
-		if pErr := c.pluginManager.Receive4C(pCtx, nil, err); pErr != nil {
-			return c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
-		}
+func (rpc *call) exchange() perror.LErrorDesc {
+	if cause := rpc.ctx.Err(); cause != nil {
+		return rpc.receive(rpc.client.contextError(cause))
+	}
+	if err := rpc.client.pluginManager.Send4C(rpc.pluginCtx, rpc.request, nil); err != nil {
 		return err
 	}
-	if err := c.pluginManager.Send4C(pCtx, req, nil); err != nil {
+	id := rpc.request.GetMsgId()
+	notify, err := rpc.send(id)
+	if err != nil {
 		return err
 	}
-	id := req.GetMsgId()
-	notify := make(chan Complete, 1)
-	if !cs.BindNotifyChannel(id, notify) {
-		return c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed")
-	}
-	// On a write or plugin failure, either withdraw our waiter or drain the
-	// completion already claimed by a reply or connection shutdown.
-	pending := true
-	defer func() {
-		if !pending {
-			return
-		}
-		ch, closeConn := cs.takeNotify(id, notify)
-		if ch == nil {
-			if msg := (<-notify).Message; msg != nil {
-				cs.parser.FreeMessage(msg)
-			}
-		} else if closeConn {
-			_ = cs.ConnAdapter.Close()
-		}
-	}()
-	if err = c.writeMessage(cs, cc, pCtx, req); err != nil {
-		return err
-	}
-
-	var rsp *message.Message
-	defer func() {
-		if rsp != nil {
-			defer cs.parser.FreeMessage(rsp)
-		}
-		if pErr := c.pluginManager.Receive4C(pCtx, rsp, err); pErr != nil {
-			err = c.eHandle.LWarpErrorDesc(errorhandler.ErrPlugin, pErr)
-		}
-	}()
-	var result Complete
-	select {
-	case result = <-notify:
-	case <-cctx.Done():
-		if ch, closeConn := cs.takeNotify(id, notify); ch != nil {
-			pending = false
-			if closeConn {
-				defer cs.ConnAdapter.Close()
-			}
-			c.sendCancel(cs, cc, pCtx, id, ctxId)
-			return c.contextError(cctx.Err())
-		}
-		// A reply or close claimed the call before cancellation.
-		result = <-notify
-	}
-	pending = false
+	result := rpc.wait(id, notify)
 	if result.Error != nil {
-		return result.Error
+		return rpc.receive(result.Error)
 	}
-	rsp = result.Message
-	if packer := rsp.MetaData.Load(message.PackerScheme); packer != "" && packer != message.DefaultPacker {
-		packet, err := cc.Packer.UnPacket(rsp.Payloads())
-		if err != nil {
-			return c.eHandle.LNewErrorDesc(error2.ClientError, "UnPacket failed", err)
-		}
-		rsp.ReWritePayload(packet)
+	rpc.response = result.Message
+	if err := rpc.unpack(); err != nil {
+		return rpc.receive(err)
 	}
-	callback(rsp)
 	return nil
 }
 
-// Cancellation is best effort. It reuses the call's IDs but has no waiter.
-func (c *Client) sendCancel(cs *connSource, cc *callConfig, pCtx *context2.Context, id, ctxId uint64) {
-	msg := sharedpool.GetMessage()
-	defer sharedpool.PutMessage(msg)
-	msg.Reset()
-	msg.SetMsgType(message.ContextCancel)
-	msg.SetMsgId(id)
-	msg.MetaData.Store(message.ContextId, strconv.FormatUint(ctxId, 10))
-	if err := c.pluginManager.Send4C(pCtx, msg, nil); err == nil {
-		_ = c.writeMessage(cs, cc, pCtx, msg)
+func (rpc *call) send(id uint64) (waiter chan Complete, err perror.LErrorDesc) {
+	notify := make(chan Complete, 1)
+	if !rpc.conn.BindNotifyChannel(id, notify) {
+		return nil, rpc.client.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed")
+	}
+	// 写入或 AfterSend4C 失败时，响应或断连通知可能已经取得了这个等待者。
+	defer func() {
+		if waiter == nil {
+			rpc.conn.discardReply(id, notify)
+		}
+	}()
+	if err := rpc.write(rpc.request); err != nil {
+		return nil, err
+	}
+	return notify, nil
+}
+
+func (cs *connSource) discardReply(id uint64, notify chan Complete) {
+	ch, closeConn := cs.takeNotify(id, notify)
+	if ch == nil {
+		if msg := (<-notify).Message; msg != nil {
+			cs.parser.FreeMessage(msg)
+		}
+	} else if closeConn {
+		_ = cs.Close()
 	}
 }
 
-func (c *Client) writeMessage(cs *connSource, cc *callConfig, pCtx *context2.Context, req *message.Message) (err error2.LErrorDesc) {
-	writeErr := cc.Writer.Write(msgwriter.Argument{
-		Message: req,
-		Conn:    cs,
-		Encoder: cc.Packer,
+func (rpc *call) wait(id uint64, notify chan Complete) Complete {
+	select {
+	case result := <-notify:
+		return result
+	case <-rpc.ctx.Done():
+		ch, closeConn := rpc.conn.takeNotify(id, notify)
+		if ch == nil {
+			// 回复或断连先取得了等待者，优先返回已有结果。
+			return <-notify
+		}
+		if closeConn {
+			defer rpc.conn.Close()
+		}
+		rpc.sendCancel(id)
+		return Complete{Error: rpc.client.contextError(rpc.ctx.Err())}
+	}
+}
+
+func (rpc *call) unpack() perror.LErrorDesc {
+	rsp := rpc.response
+	if scheme := rsp.MetaData.Load(message.PackerScheme); scheme == "" || scheme == message.DefaultPacker {
+		return nil
+	}
+	data, err := rpc.cfg.Packer.UnPacket(rsp.Payloads())
+	if err != nil {
+		return rpc.client.eHandle.LNewErrorDesc(perror.ClientError, "UnPacket failed", err)
+	}
+	rsp.ReWritePayload(data)
+	return nil
+}
+
+// 取消消息复用原调用的 ID，无需再注册等待者。
+func (rpc *call) sendCancel(id uint64) {
+	msg := sharedpool.GetMessage()
+	defer sharedpool.PutMessage(msg)
+	msg.SetMsgType(message.ContextCancel)
+	msg.SetMsgId(id)
+	msg.MetaData.Store(message.ContextId, strconv.FormatUint(rpc.ctxID, 10))
+	if err := rpc.client.pluginManager.Send4C(rpc.pluginCtx, msg, nil); err == nil {
+		_ = rpc.write(msg)
+	}
+}
+
+func (rpc *call) write(msg *message.Message) perror.LErrorDesc {
+	c := rpc.client
+	writeErr := rpc.cfg.Writer.Write(msgwriter.Argument{
+		Message: msg,
+		Conn:    rpc.conn,
+		Encoder: rpc.cfg.Packer,
 		OnDebug: debug.MessageDebug(c.logger, false),
 		EHandle: c.eHandle,
 	}, math.MaxUint8)
-	if err = c.pluginManager.AfterSend4C(pCtx, req, writeErr); err != nil {
-		return
+	if err := c.pluginManager.AfterSend4C(rpc.pluginCtx, msg, writeErr); err != nil {
+		return err
 	}
-	if writeErr != nil {
-		switch writeErr.Code() {
-		case error2.UnsafeOption, error2.MessageEncodingFailed:
-			_ = cs.ConnAdapter.Close()
-		default:
-			c.logger.Warn("LRPC: sendMessage Writer.Write return error: %v", writeErr)
-		}
-		return c.eHandle.LWarpErrorDesc(writeErr, "sendMessage usage Writer.Write failed")
+	if writeErr == nil {
+		return nil
 	}
-	return nil
+	switch writeErr.Code() {
+	case perror.UnsafeOption, perror.MessageEncodingFailed:
+		_ = rpc.conn.Close()
+	default:
+		c.logger.Warn("LRPC: sendMessage Writer.Write return error: %v", writeErr)
+	}
+	return c.eHandle.LWarpErrorDesc(writeErr, "sendMessage usage Writer.Write failed")
 }
 
-func (c *Client) getContextId() uint64 {
-	return atomic.AddUint64(&c.contextInitId, 1)
+func (c *Client) handleReturnError(msg *message.Message) perror.LErrorDesc {
+	code := msg.MetaData.Load(message.ErrorCode)
+	if code == "" {
+		return nil
+	}
+	errCode, err := strconv.Atoi(code)
+	if err != nil {
+		return perror.LWarpStdError(errorhandler.ErrClient, err.Error())
+	}
+	if errCode == perror.Success {
+		return nil
+	}
+	desc := c.eHandle.LNewErrorDesc(errCode, msg.MetaData.Load(message.ErrorMessage))
+	if more := msg.MetaData.Load(message.ErrorMore); more != "" {
+		if err := desc.UnmarshalMores(convert.StringToBytes(more)); err != nil {
+			return c.eHandle.LWarpErrorDesc(errorhandler.ErrClient, err.Error())
+		}
+	}
+	return desc
 }

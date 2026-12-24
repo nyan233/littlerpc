@@ -257,7 +257,7 @@ type pauseBeforeSend struct {
 	resume  chan struct{}
 }
 
-func (p *pauseBeforeSend) Request4C(_ *context2.Context, _ []interface{}, m *message.Message) perror.LErrorDesc {
+func (p *pauseBeforeSend) Request4C(_ *context2.Context, _ any, m *message.Message) perror.LErrorDesc {
 	if m.GetServiceName() == integrationServiceName+".Peer" {
 		close(p.started)
 		<-p.resume

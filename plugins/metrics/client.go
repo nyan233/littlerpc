@@ -22,7 +22,7 @@ func NewClient() *ClientMetricsPlugin {
 	}
 }
 
-func (c *ClientMetricsPlugin) Request4C(ctx *context2.Context, args []interface{}, msg *message.Message) perror.LErrorDesc {
+func (c *ClientMetricsPlugin) Request4C(ctx *context2.Context, args any, msg *message.Message) perror.LErrorDesc {
 	c.Call.IncCount()
 	return nil
 }
@@ -45,7 +45,7 @@ func (c *ClientMetricsPlugin) Receive4C(ctx *context2.Context, msg *message.Mess
 	return nil
 }
 
-func (c *ClientMetricsPlugin) AfterReceive4C(ctx *context2.Context, results []interface{}, err perror.LErrorDesc) perror.LErrorDesc {
+func (c *ClientMetricsPlugin) AfterReceive4C(ctx *context2.Context, results any, err perror.LErrorDesc) perror.LErrorDesc {
 	if err != nil {
 		c.Call.IncFailed()
 		return nil

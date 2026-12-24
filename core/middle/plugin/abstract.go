@@ -44,7 +44,7 @@ func (a *AbstractServer) Setup(logger logger.LLogger, eh perror.LErrors) {
 	return
 }
 
-func (a *AbstractClient) Request4C(ctx *context2.Context, args []interface{}, msg *message.Message) perror.LErrorDesc {
+func (a *AbstractClient) Request4C(ctx *context2.Context, args any, msg *message.Message) perror.LErrorDesc {
 	return nil
 }
 
@@ -60,7 +60,7 @@ func (a *AbstractClient) Receive4C(ctx *context2.Context, msg *message.Message, 
 	return nil
 }
 
-func (a *AbstractClient) AfterReceive4C(ctx *context2.Context, results []interface{}, err perror.LErrorDesc) perror.LErrorDesc {
+func (a *AbstractClient) AfterReceive4C(ctx *context2.Context, results any, err perror.LErrorDesc) perror.LErrorDesc {
 	return nil
 }
 

@@ -81,19 +81,17 @@ type ServerPlugin2 interface {
 }
 
 type ClientPlugin2 interface {
-	// Request4C
-	//	在这个阶段不会产生错误, 这个阶段之前发生的错误都不可能正确的生成消息, 也就是说在这个阶段前
-	//	发生的错误插件无法感知
-	Request4C(ctx *context2.Context, args []interface{}, msg *message.Message) perror.LErrorDesc
+	// Request4C 在编码前接收业务参数。
+	// Post 保留请求类型，业务参数为 []byte 时传入 *[]byte。
+	// Request2 和 RawCall 传入 []any，首项为 RPC 上下文。
+	Request4C(ctx *context2.Context, args any, msg *message.Message) perror.LErrorDesc
 	// Send4C 发送之前产生的错误, 主要来自于序列化, 遇到不能序列化的数据时会产生一个错误
 	Send4C(ctx *context2.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc
 	// AfterSend4C 发送之后产生的错误主要来自于Writer, 写请求失败会产生一个错误
 	AfterSend4C(ctx *context2.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc
 	// Receive4C 接收消息时产生的错误来自于后台负责接收处理消息的异步过程
 	Receive4C(ctx *context2.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc
-	// AfterReceive4C 接收消息后产生的错误来自多个方面
-	//	----> LRPC-Server回传
-	//	----> LRPC-Client解析消息时产生
-	//	----> RPC Callee返回
-	AfterReceive4C(ctx *context2.Context, results []interface{}, err perror.LErrorDesc) perror.LErrorDesc
+	// AfterReceive4C 接收业务结果和调用错误。Post 传入响应指针。
+	// Request2 传入由响应指针组成的 []any，RawCall 传入动态解码后的 []any。
+	AfterReceive4C(ctx *context2.Context, results any, err perror.LErrorDesc) perror.LErrorDesc
 }
