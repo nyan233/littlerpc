@@ -1,0 +1,199 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="802" viewBox="0 0 1120 802" role="img" aria-labelledby="title desc">
+<title id="title">Go RPC benchmark: throughput and P99 latency</title>
+<desc id="desc">Median RPCs per second and P99 latency in milliseconds at 100, 500, 2000 and 5000 concurrent workers. Longer bars mean higher throughput.</desc>
+<rect width="1120" height="802" fill="#ffffff" rx="12"/>
+<g font-family="DejaVu Sans, Arial, sans-serif" font-size="18">
+<text x="28" y="44" font-size="29" fill="#172f46" font-weight="700" text-anchor="start">RPC throughput and P99 latency</text>
+<text x="1090" y="43" font-size="17" fill="#526981" font-weight="400" text-anchor="end">TCP loopback   /   Protobuf   /   10 µs delay</text>
+<text x="28" y="78" font-size="17" fill="#526981" font-weight="400" text-anchor="start">Median of 3 runs   ·   1,000,000 calls per run   ·   10 shared connections</text>
+<rect x="16" y="99" width="1088.00" height="69" rx="3" fill="#eff4f8"/>
+<text x="29" y="128" font-size="19" fill="#172f46" font-weight="700" text-anchor="start">Framework</text>
+<text x="29" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="start">Server mode</text>
+<text x="329" y="128" font-size="19" fill="#172f46" font-weight="700" text-anchor="middle">100 workers</text>
+<text x="324" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">RPC/s</text>
+<text x="422" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">P99 ms</text>
+<text x="546" y="128" font-size="19" fill="#172f46" font-weight="700" text-anchor="middle">500 workers</text>
+<text x="541" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">RPC/s</text>
+<text x="639" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">P99 ms</text>
+<text x="763" y="128" font-size="19" fill="#172f46" font-weight="700" text-anchor="middle">2,000 workers</text>
+<text x="758" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">RPC/s</text>
+<text x="856" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">P99 ms</text>
+<text x="980" y="128" font-size="19" fill="#172f46" font-weight="700" text-anchor="middle">5,000 workers</text>
+<text x="975" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">RPC/s</text>
+<text x="1073" y="154" font-size="16" fill="#526981" font-weight="400" text-anchor="end">P99 ms</text>
+<rect x="16" y="174" width="1088.00" height="54" rx="3" fill="#e4f6f0"/>
+<text x="29" y="205" font-size="19" fill="#006b60" font-weight="700" text-anchor="start">LittleRpc · ddio</text>
+<text x="324" y="199" font-size="18" fill="#006b60" font-weight="700" text-anchor="end">145,167</text>
+<text x="422" y="199" font-size="18" fill="#526981" font-weight="400" text-anchor="end">2.11</text>
+<rect x="236" y="210" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="210" width="48.66" height="6" rx="3" fill="#006b60"/>
+<text x="541" y="199" font-size="18" fill="#006b60" font-weight="700" text-anchor="end">270,613</text>
+<text x="639" y="199" font-size="18" fill="#526981" font-weight="400" text-anchor="end">5.27</text>
+<rect x="453" y="210" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="210" width="90.71" height="6" rx="3" fill="#006b60"/>
+<text x="758" y="199" font-size="18" fill="#006b60" font-weight="700" text-anchor="end">309,711</text>
+<text x="856" y="199" font-size="18" fill="#526981" font-weight="400" text-anchor="end">16.08</text>
+<rect x="670" y="210" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="210" width="103.81" height="6" rx="3" fill="#006b60"/>
+<text x="975" y="199" font-size="18" fill="#006b60" font-weight="700" text-anchor="end">403,101</text>
+<text x="1073" y="199" font-size="18" fill="#526981" font-weight="400" text-anchor="end">33.28</text>
+<rect x="887" y="210" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="210" width="135.12" height="6" rx="3" fill="#006b60"/>
+<text x="29" y="259" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">LittleRpc · nbio</text>
+<text x="324" y="253" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">154,323</text>
+<text x="422" y="253" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.96</text>
+<rect x="236" y="264" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="264" width="51.73" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="253" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">330,485</text>
+<text x="639" y="253" font-size="18" fill="#526981" font-weight="400" text-anchor="end">4.61</text>
+<rect x="453" y="264" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="264" width="110.78" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="253" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">423,954</text>
+<text x="856" y="253" font-size="18" fill="#526981" font-weight="400" text-anchor="end">14.68</text>
+<rect x="670" y="264" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="264" width="142.11" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="253" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">196,837</text>
+<text x="1073" y="253" font-size="18" fill="#526981" font-weight="400" text-anchor="end">52.51</text>
+<rect x="887" y="264" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="264" width="65.98" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="313" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">arpc</text>
+<text x="324" y="307" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">356,925</text>
+<text x="422" y="307" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.00</text>
+<rect x="236" y="318" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="318" width="119.64" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="307" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">399,357</text>
+<text x="639" y="307" font-size="18" fill="#526981" font-weight="400" text-anchor="end">4.16</text>
+<rect x="453" y="318" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="318" width="133.86" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="307" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">398,695</text>
+<text x="856" y="307" font-size="18" fill="#526981" font-weight="400" text-anchor="end">14.05</text>
+<rect x="670" y="318" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="318" width="133.64" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="307" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">383,306</text>
+<text x="1073" y="307" font-size="18" fill="#526981" font-weight="400" text-anchor="end">33.63</text>
+<rect x="887" y="318" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="318" width="128.48" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="367" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">gRPC</text>
+<text x="324" y="361" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">170,653</text>
+<text x="422" y="361" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.88</text>
+<rect x="236" y="372" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="372" width="57.20" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="361" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">213,789</text>
+<text x="639" y="361" font-size="18" fill="#526981" font-weight="400" text-anchor="end">7.74</text>
+<rect x="453" y="372" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="372" width="71.66" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="361" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">277,484</text>
+<text x="856" y="361" font-size="18" fill="#526981" font-weight="400" text-anchor="end">21.03</text>
+<rect x="670" y="372" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="372" width="93.01" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="361" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">309,246</text>
+<text x="1073" y="361" font-size="18" fill="#526981" font-weight="400" text-anchor="end">57.14</text>
+<rect x="887" y="372" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="372" width="103.66" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="421" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">Kitex</text>
+<text x="324" y="415" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">230,568</text>
+<text x="422" y="415" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.52</text>
+<rect x="236" y="426" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="426" width="77.28" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="415" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">322,227</text>
+<text x="639" y="415" font-size="18" fill="#526981" font-weight="400" text-anchor="end">5.64</text>
+<rect x="453" y="426" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="426" width="108.01" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="415" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">348,556</text>
+<text x="856" y="415" font-size="18" fill="#526981" font-weight="400" text-anchor="end">22.79</text>
+<rect x="670" y="426" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="426" width="116.83" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="415" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">353,975</text>
+<text x="1073" y="415" font-size="18" fill="#526981" font-weight="400" text-anchor="end">52.52</text>
+<rect x="887" y="426" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="426" width="118.65" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="475" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">net/rpc</text>
+<text x="324" y="469" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">371,165</text>
+<text x="422" y="469" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.01</text>
+<rect x="236" y="480" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="480" width="124.41" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="469" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">384,846</text>
+<text x="639" y="469" font-size="18" fill="#526981" font-weight="400" text-anchor="end">4.77</text>
+<rect x="453" y="480" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="480" width="129.00" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="469" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">395,063</text>
+<text x="856" y="469" font-size="18" fill="#526981" font-weight="400" text-anchor="end">15.80</text>
+<rect x="670" y="480" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="480" width="132.42" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="469" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">432,970</text>
+<text x="1073" y="469" font-size="18" fill="#526981" font-weight="400" text-anchor="end">33.60</text>
+<rect x="887" y="480" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="480" width="145.13" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="529" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">rpcx</text>
+<text x="324" y="523" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">380,038</text>
+<text x="422" y="523" font-size="18" fill="#526981" font-weight="400" text-anchor="end">0.96</text>
+<rect x="236" y="534" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="534" width="127.39" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="523" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">432,506</text>
+<text x="639" y="523" font-size="18" fill="#526981" font-weight="400" text-anchor="end">3.77</text>
+<rect x="453" y="534" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="534" width="144.97" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="523" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">468,390</text>
+<text x="856" y="523" font-size="18" fill="#526981" font-weight="400" text-anchor="end">11.79</text>
+<rect x="670" y="534" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="534" width="157.00" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="523" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">496,980</text>
+<text x="1073" y="523" font-size="18" fill="#526981" font-weight="400" text-anchor="end">24.59</text>
+<rect x="887" y="534" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="534" width="166.58" height="6" rx="3" fill="#6989ac"/>
+<rect x="16" y="554" width="1088.00" height="36" rx="3" fill="#eff4f8"/>
+<text x="29" y="578" font-size="17" fill="#526981" font-weight="700" text-anchor="start">Additional server modes</text>
+<text x="29" y="625" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">LittleRpc · sync</text>
+<text x="324" y="619" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">109,189</text>
+<text x="422" y="619" font-size="18" fill="#526981" font-weight="400" text-anchor="end">3.29</text>
+<rect x="236" y="630" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="630" width="36.60" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="619" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">104,974</text>
+<text x="639" y="619" font-size="18" fill="#526981" font-weight="400" text-anchor="end">22.34</text>
+<rect x="453" y="630" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="630" width="35.19" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="619" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">109,030</text>
+<text x="856" y="619" font-size="18" fill="#526981" font-weight="400" text-anchor="end">52.98</text>
+<rect x="670" y="630" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="630" width="36.55" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="619" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">108,044</text>
+<text x="1073" y="619" font-size="18" fill="#526981" font-weight="400" text-anchor="end">131.72</text>
+<rect x="887" y="630" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="630" width="36.22" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="679" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">LittleRpc · async</text>
+<text x="324" y="673" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">159,288</text>
+<text x="422" y="673" font-size="18" fill="#526981" font-weight="400" text-anchor="end">1.81</text>
+<rect x="236" y="684" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="684" width="53.39" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="673" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">315,388</text>
+<text x="639" y="673" font-size="18" fill="#526981" font-weight="400" text-anchor="end">5.29</text>
+<rect x="453" y="684" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="684" width="105.72" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="673" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">379,806</text>
+<text x="856" y="673" font-size="18" fill="#526981" font-weight="400" text-anchor="end">16.17</text>
+<rect x="670" y="684" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="684" width="127.31" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="673" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">415,206</text>
+<text x="1073" y="673" font-size="18" fill="#526981" font-weight="400" text-anchor="end">28.76</text>
+<rect x="887" y="684" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="684" width="139.17" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="733" font-size="19" fill="#172f46" font-weight="400" text-anchor="start">arpc · async</text>
+<text x="324" y="727" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">459,084</text>
+<text x="422" y="727" font-size="18" fill="#526981" font-weight="400" text-anchor="end">0.90</text>
+<rect x="236" y="738" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="236" y="738" width="153.88" height="6" rx="3" fill="#6989ac"/>
+<text x="541" y="727" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">476,165</text>
+<text x="639" y="727" font-size="18" fill="#526981" font-weight="400" text-anchor="end">4.33</text>
+<rect x="453" y="738" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="453" y="738" width="159.61" height="6" rx="3" fill="#6989ac"/>
+<text x="758" y="727" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">545,128</text>
+<text x="856" y="727" font-size="18" fill="#526981" font-weight="400" text-anchor="end">12.56</text>
+<rect x="670" y="738" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="670" y="738" width="182.72" height="6" rx="3" fill="#6989ac"/>
+<text x="975" y="727" font-size="18" fill="#172f46" font-weight="700" text-anchor="end">554,907</text>
+<text x="1073" y="727" font-size="18" fill="#526981" font-weight="400" text-anchor="end">27.34</text>
+<rect x="887" y="738" width="186.00" height="6" rx="3" fill="#e6edf4"/>
+<rect x="887" y="738" width="186.00" height="6" rx="3" fill="#6989ac"/>
+<text x="29" y="783" font-size="16" fill="#526981" font-weight="400" text-anchor="start">Bars show RPC/s on a shared scale. Higher throughput and lower P99 latency are better.</text>
+</g>
+</svg>
