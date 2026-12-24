@@ -21,7 +21,7 @@ type call struct {
 	ctxID             uint64
 }
 
-func (c *Client) newCall(service string, opts []CallOption) (call, perror.LErrorDesc) {
+func (c *Client) newCall(ctx *context2.Context, service string, opts []CallOption) (call, perror.LErrorDesc) {
 	cfg := c.newCallConfig(opts)
 	if cfg.Codec == nil {
 		return call{}, c.eHandle.LNewErrorDesc(perror.ClientError, "unregistered codec")
@@ -29,7 +29,7 @@ func (c *Client) newCall(service string, opts []CallOption) (call, perror.LError
 	if cfg.Packer == nil {
 		return call{}, c.eHandle.LNewErrorDesc(perror.ClientError, "unregistered packer")
 	}
-	conn, err := c.acquireConn(service, cfg.Addr)
+	conn, err := c.acquireConn(ctx, service, cfg.Addr)
 	if err != nil {
 		return call{}, err
 	}

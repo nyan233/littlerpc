@@ -84,6 +84,8 @@ def build(work, checkout, cases=CASES, ddio_source=None):
             client_file = "nbio2023.go" if name == "nbio2023" else "littlerpc.go"
             server = [DRIVERS / server_file, DRIVERS / "codec.go"]
             client = [DRIVERS / f for f in ("client.go", client_file, "codec.go")]
+            if name != "nbio2023":
+                client.append(DRIVERS / ("dial_nbio.go" if name == "baseline" else "dial_ddio.go"))
 
         go("mod", "edit", "-require=github.com/rpcxio/rpcx-benchmark/proto@v0.0.0",
            "-replace=github.com/rpcxio/rpcx-benchmark/proto=../proto")

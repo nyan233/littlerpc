@@ -22,10 +22,6 @@ type sameEndpoint struct {
 }
 
 func (s *sameEndpoint) Client() transport.ClientEngine { return s }
-func (s *sameEndpoint) NewConn(cfg transport.NetworkClientConfig) (transport.ConnAdapter, error) {
-	cfg.ServerAddr = address
-	return s.ClientEngine.NewConn(cfg)
-}
 
 func newPool(args *pb.BenchmarkMessage) call {
 	if *builtinPool {

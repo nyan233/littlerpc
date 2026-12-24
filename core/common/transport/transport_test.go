@@ -1,9 +1,12 @@
 package transport
 
 import (
+	"context"
+	"net"
 	"testing"
 	"time"
 
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/stretchr/testify/require"
 )
 
@@ -56,7 +59,9 @@ func TestDDIOReadAndClose(t *testing.T) {
 	events.OnClose(func(c ConnAdapter, err error) { closed <- c })
 	require.NoError(t, client.Client().Start())
 	defer client.Client().Stop()
-	conn, err := client.Client().NewConn(NetworkClientConfig{ServerAddr: addr})
+	ctx, cancel := rpcctx.WithCancel(rpcctx.Background())
+	conn, err := client.Client().NewConn(ctx, NetworkClientConfig{ServerAddr: addr})
+	cancel() // A completed dial must outlive the RPC that opened it.
 	require.NoError(t, err)
 	select {
 	case c := <-opened:
@@ -80,6 +85,46 @@ func TestDDIOReadAndClose(t *testing.T) {
 		require.Equal(t, payload, string(*c.Source().(*[]byte)))
 	case <-time.After(3 * time.Second):
 		t.Fatal("missing OnClose")
+	}
+}
+
+func TestDDIOCancelDialDuringOpen(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	defer listener.Close()
+
+	// Hold OnOpen so the dial is still pending when the caller cancels.
+	opened, release := make(chan struct{}), make(chan struct{})
+	client := Manager.GetClientEngine(DDIOTCP)()
+	client.EventDriveInter().OnRead(func(ConnAdapter) {})
+	client.EventDriveInter().OnOpen(func(ConnAdapter) {
+		close(opened)
+		<-release
+	})
+	require.NoError(t, client.Client().Start())
+	defer client.Client().Stop()
+	defer close(release)
+
+	ctx, cancel := rpcctx.WithCancel(rpcctx.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := client.Client().NewConn(ctx, NetworkClientConfig{ServerAddr: listener.Addr().String()})
+		done <- err
+	}()
+	select {
+	case <-opened:
+	case err := <-done:
+		t.Fatalf("dial returned before OnOpen: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("OnOpen did not start")
+	}
+	cancel()
+	select {
+	case err := <-done:
+		require.ErrorIs(t, err, context.Canceled)
+	case <-time.After(3 * time.Second):
+		t.Fatal("dial did not return on cancellation")
 	}
 }
 

@@ -2,6 +2,8 @@ package transport
 
 import (
 	"net"
+
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 )
 
 const (
@@ -17,7 +19,9 @@ type ServerEngine interface {
 type ClientEngine interface {
 	Start() error
 	Stop() error
-	NewConn(NetworkClientConfig) (ConnAdapter, error)
+	// NewConn uses the initiating RPC's context only while dialing. Later
+	// cancellation must not close the connection shared by other calls.
+	NewConn(ctx *rpcctx.Context, config NetworkClientConfig) (ConnAdapter, error)
 }
 
 // ConnAdapter

@@ -1,7 +1,6 @@
 package transport
 
 import (
-	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -9,6 +8,7 @@ import (
 	"sync/atomic"
 
 	"github.com/nyan233/ddio"
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 )
 
 type ddioEngine struct {
@@ -106,7 +106,7 @@ func (e *ddioEngine) Start() error {
 	return nil
 }
 
-func (e *ddioEngine) NewConn(config NetworkClientConfig) (ConnAdapter, error) {
+func (e *ddioEngine) NewConn(ctx *rpcctx.Context, config NetworkClientConfig) (ConnAdapter, error) {
 	e.mu.Lock()
 	engine := e.engine
 	e.mu.Unlock()
@@ -117,7 +117,7 @@ func (e *ddioEngine) NewConn(config NetworkClientConfig) (ConnAdapter, error) {
 	if err != nil {
 		return nil, err
 	}
-	c, err := engine.Dial(context.Background(), addr)
+	c, err := engine.Dial(ctx.OriginCtx, addr)
 	if err != nil {
 		return nil, err
 	}

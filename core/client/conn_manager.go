@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/transport"
@@ -35,15 +36,15 @@ type connSlot struct {
 	dial *pendingDial // protected by Client.connMu
 }
 
-// Calls selecting a slot while it is dialing share that attempt's result.
-// Closing done publishes both conn and err to all waiters.
+// Closing done publishes the dial result. Only the initiator owns its cancellation.
 type pendingDial struct {
-	done chan struct{}
-	conn *connSource
-	err  perror.LErrorDesc
+	done     chan struct{}
+	conn     *connSource
+	err      perror.LErrorDesc
+	canceled bool
 }
 
-func (c *Client) acquireConn(service, addr string) (*connSource, perror.LErrorDesc) {
+func (c *Client) acquireConn(ctx *rpcctx.Context, service, addr string) (*connSource, perror.LErrorDesc) {
 	node := ns.Node{Addr: addr, Priority: 1}
 	if addr == "" {
 		resolved, err := c.ns.GetNode(service)
@@ -53,7 +54,7 @@ func (c *Client) acquireConn(service, addr string) (*connSource, perror.LErrorDe
 		node = resolved
 	}
 	for {
-		cs, err := c.takeConnSourceWithNode(node)
+		cs, err := c.takeConnSourceWithNode(ctx, node)
 		if err != nil {
 			return nil, err
 		}
@@ -64,7 +65,7 @@ func (c *Client) acquireConn(service, addr string) (*connSource, perror.LErrorDe
 	}
 }
 
-func (c *Client) takeConnSourceWithNode(node ns.Node) (*connSource, perror.LErrorDesc) {
+func (c *Client) takeConnSourceWithNode(ctx *rpcctx.Context, node ns.Node) (*connSource, perror.LErrorDesc) {
 	pool, ok := c.connCache.LoadOk(node.Addr)
 	var slot *connSlot
 	if ok {
@@ -73,40 +74,58 @@ func (c *Client) takeConnSourceWithNode(node ns.Node) (*connSource, perror.LErro
 			return cs, nil
 		}
 	}
-	return c.dialSlot(node, pool, slot)
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, c.contextError(err)
+		}
+		c.connMu.Lock()
+		// The address may have lost its last connection since the fast lookup.
+		current, ok := c.connCache.LoadOk(node.Addr)
+		if !ok {
+			current = &nodeConns{slots: make([]connSlot, c.cfg.MuxConnection)}
+			c.connCache.Store(node.Addr, current)
+		}
+		if current != pool {
+			pool, slot = current, current.pick()
+		}
+		if cs := slot.conn.Load(); cs != nil {
+			c.connMu.Unlock()
+			return cs, nil
+		}
+		d := slot.dial
+		if d == nil {
+			d = &pendingDial{done: make(chan struct{})}
+			slot.dial = d
+			pool.active++
+			c.connMu.Unlock()
+			return c.dialSlot(ctx, node, pool, slot, d)
+		}
+		c.connMu.Unlock()
+
+		select {
+		case <-ctx.Done():
+			return nil, c.contextError(ctx.Err())
+		case <-d.done:
+			if !d.canceled {
+				return d.conn, d.err
+			}
+			// The initiator canceled. A live waiter can start the next dial.
+		}
+	}
 }
 
-func (c *Client) dialSlot(node ns.Node, pool *nodeConns, slot *connSlot) (*connSource, perror.LErrorDesc) {
-	c.connMu.Lock()
-	// The address may have lost its last connection since the fast lookup.
-	current, ok := c.connCache.LoadOk(node.Addr)
-	if !ok {
-		current = &nodeConns{slots: make([]connSlot, c.cfg.MuxConnection)}
-		c.connCache.Store(node.Addr, current)
-	}
-	if current != pool {
-		pool, slot = current, current.pick()
-	}
-	if cs := slot.conn.Load(); cs != nil {
-		c.connMu.Unlock()
-		return cs, nil
-	}
-	if d := slot.dial; d != nil {
-		c.connMu.Unlock()
-		<-d.done
-		return d.conn, d.err
-	}
-	d := &pendingDial{done: make(chan struct{})}
-	slot.dial = d
-	pool.active++
-	c.connMu.Unlock()
-
-	conn, err := c.engine.Client().NewConn(transport.NetworkClientConfig{
+func (c *Client) dialSlot(ctx *rpcctx.Context, node ns.Node, pool *nodeConns, slot *connSlot, d *pendingDial) (*connSource, perror.LErrorDesc) {
+	conn, err := c.engine.Client().NewConn(ctx, transport.NetworkClientConfig{
 		ServerAddr: node.Addr,
 		KeepAlive:  c.cfg.KeepAlive,
 	})
 	if err != nil {
-		d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, err)
+		if cause := ctx.Err(); cause != nil {
+			d.canceled = true
+			d.err = c.contextError(cause)
+		} else {
+			d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, err)
+		}
 	} else {
 		cs, ok := conn.Source().(*connSource)
 		if !ok {

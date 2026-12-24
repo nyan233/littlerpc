@@ -94,7 +94,7 @@ func (c *Client) Request2(service string, opts []CallOption, reqCount int, args 
 			panic(fmt.Sprintf("rsp %d type is not pointer", i))
 		}
 	}
-	rpc, err := c.newCall(service, opts)
+	rpc, err := c.newCall(args[0].(*context2.Context), service, opts)
 	if err != nil {
 		return err
 	}
@@ -114,7 +114,7 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 	if kind := reflect.ValueOf(rsp).Kind(); kind != reflect.Pointer {
 		panic(fmt.Sprintf("rsp %s type is not pointer", kind))
 	}
-	rpc, err := c.newCall(service, opts)
+	rpc, err := c.newCall(ctx, service, opts)
 	if err != nil {
 		return err
 	}
@@ -140,7 +140,7 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 // RawCall 按顺序直接收发已编码的业务参数和返回值，每个元素对应一个载荷。
 // ctx 独立于业务参数。业务错误与返回值一起返回，返回的字节由调用方持有。
 func (c *Client) RawCall(service string, opts []CallOption, ctx *context2.Context, args [][]byte) ([][]byte, error) {
-	rpc, err := c.newCall(service, opts)
+	rpc, err := c.newCall(ctx, service, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -165,7 +165,7 @@ func (c *Client) RawCall(service string, opts []CallOption, ctx *context2.Contex
 // req 的格式须与选用的 Codec 一致。响应由调用方持有，无业务返回值或载荷为空时返回 nil。
 // 服务端返回多个业务值或调用失败时返回 nil 和错误。
 func (c *Client) PostWithBytes(service string, opts []CallOption, ctx *context2.Context, req []byte) ([]byte, error) {
-	rpc, err := c.newCall(service, opts)
+	rpc, err := c.newCall(ctx, service, opts)
 	if err != nil {
 		return nil, err
 	}
