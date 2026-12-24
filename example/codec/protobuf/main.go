@@ -2,14 +2,17 @@ package main
 
 import (
 	"fmt"
+
+	"github.com/nyan233/littlerpc-example/internal/demo"
 	"github.com/nyan233/littlerpc/core/client"
-	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/common/context"
+	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/server"
 )
 
 type Hello struct{}
 
-func (h *Hello) SayHelloToProtoBuf(pb *Student) (*Student, error) {
+func (h *Hello) SayHelloToProtoBuf(_ *context.Context, pb *Student) (*Student, error) {
 	fmt.Println(pb)
 	return &Student{
 		Name:   "Jenkins",
@@ -18,7 +21,7 @@ func (h *Hello) SayHelloToProtoBuf(pb *Student) (*Student, error) {
 	}, nil
 }
 
-func (h *Hello) SayHelloToJson(jn *Student) (*Student, error) {
+func (h *Hello) SayHelloToJson(_ *context.Context, jn *Student) (*Student, error) {
 	fmt.Println(jn)
 	return &Student{
 		Name:   "Bob",
@@ -28,28 +31,39 @@ func (h *Hello) SayHelloToJson(jn *Student) (*Student, error) {
 }
 
 func main() {
-	logger.SetOpenLogger(false)
-	server := server.New(server.WithAddressServer(":1234"), server.WithStackTrace())
-	err := server.RegisterClass("", new(Hello), nil)
-	if err != nil {
+	const addr = "127.0.0.1:1236"
+	s := server.New(server.WithAddressServer(addr), server.WithStackTrace())
+	if err := s.RegisterClass("", new(Hello), nil); err != nil {
 		panic(err)
 	}
-	defer server.Stop()
-	go server.Service()
+	demo.Start(s, addr)
+	defer s.Stop()
+
 	c, err := client.New(
-		client.WithAddress(":1234"),
+		client.WithNsStorage(ns.NewFixedStorage([]string{addr})),
 		client.WithCodec("protobuf"),
-		client.WithPacker("text"), client.WithStackTrace())
+		client.WithStackTrace(),
+	)
 	if err != nil {
 		panic(err)
 	}
+	defer c.Close()
 	student := &Student{
 		Name:   "Tony",
 		Male:   true,
 		Scores: []int32{20, 10, 20},
 	}
 	p := NewHello(c)
-	fmt.Println(p.SayHelloToProtoBuf(student))
+	ctx := context.Background()
+	reply, err := p.SayHelloToProtoBuf(ctx, student)
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(reply)
 	student.Name = "Jeni"
-	fmt.Println(p.SayHelloToJson(student, client.WithCallCodec("json")))
+	reply, err = p.SayHelloToJson(ctx, student, client.WithCallCodec("json"))
+	if err != nil {
+		panic(err)
+	}
+	fmt.Println(reply)
 }

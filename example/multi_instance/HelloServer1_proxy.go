@@ -2,53 +2,44 @@ package main
 
 /*
    @Generator   : pxtor
-   @CreateTime  : 2023-03-21 09:33:06.3022914 +0800 CST m=+0.002121301
+   @CreateTime  : 2026-12-24 16:08:04.8952833 +0800 CST m=+0.005158101
    @Author      : NoAuthor
    @Comment     : code is auto generate do not edit
 */
 
 import (
 	"github.com/nyan233/littlerpc/core/client"
+	"github.com/nyan233/littlerpc/core/common/context"
 )
 
 var (
-	_ binder174e4b3154b34dc8a163de4b93083d2d = new(client.Client)
-	_ caller174e4b3154b34dc8a163de4b93083d2d = new(client.Client)
+	_ caller18f42222fcecd864884d1adb9c9812ba = new(client.Client)
 	_ HelloServer1Proxy                      = new(helloServer1Impl)
 )
 
-type binder174e4b3154b34dc8a163de4b93083d2d interface {
-	BindFunc(source string, proxy interface{}) error
-}
-
-type caller174e4b3154b34dc8a163de4b93083d2d interface {
-	Call(service string, opts []client.CallOption, args ...interface{}) (reps []interface{}, err error)
+type caller18f42222fcecd864884d1adb9c9812ba interface {
+	Request2(service string, opts []client.CallOption, reqCount int, args ...interface{}) error
 }
 
 type HelloServer1Proxy interface {
-	Hello(opts ...client.CallOption) (string, error)
+	Hello(a0 *context.Context, opts ...client.CallOption) (r0 string, r1 error)
 }
 
 type helloServer1Impl struct {
-	caller174e4b3154b34dc8a163de4b93083d2d
+	caller18f42222fcecd864884d1adb9c9812ba
 }
 
-func NewHelloServer1(b binder174e4b3154b34dc8a163de4b93083d2d) HelloServer1Proxy {
+func NewHelloServer1(b caller18f42222fcecd864884d1adb9c9812ba) HelloServer1Proxy {
 	proxy := new(helloServer1Impl)
-	err := b.BindFunc("HelloServer1", proxy)
-	if err != nil {
-		panic(err)
-	}
-	c, ok := b.(caller174e4b3154b34dc8a163de4b93083d2d)
+	c, ok := b.(caller18f42222fcecd864884d1adb9c9812ba)
 	if !ok {
 		panic("the argument is not implemented caller")
 	}
-	proxy.caller174e4b3154b34dc8a163de4b93083d2d = c
+	proxy.caller18f42222fcecd864884d1adb9c9812ba = c
 	return proxy
 }
 
-func (p helloServer1Impl) Hello(opts ...client.CallOption) (string, error) {
-	reps, err := p.Call("HelloServer1.Hello", opts)
-	r0, _ := reps[0].(string)
-	return r0, err
+func (p helloServer1Impl) Hello(a0 *context.Context, opts ...client.CallOption) (r0 string, r1 error) {
+	r1 = p.Request2("HelloServer1.Hello", opts, 1, a0, &r0)
+	return
 }

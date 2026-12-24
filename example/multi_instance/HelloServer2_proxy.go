@@ -2,59 +2,50 @@ package main
 
 /*
    @Generator   : pxtor
-   @CreateTime  : 2023-03-21 09:33:00.6421857 +0800 CST m=+0.002047001
+   @CreateTime  : 2026-12-24 16:08:05.7527697 +0800 CST m=+0.003634201
    @Author      : NoAuthor
    @Comment     : code is auto generate do not edit
 */
 
 import (
 	"github.com/nyan233/littlerpc/core/client"
+	"github.com/nyan233/littlerpc/core/common/context"
 )
 
 var (
-	_ binder174e4b300354f1e42979ca629e531277 = new(client.Client)
-	_ caller174e4b300354f1e42979ca629e531277 = new(client.Client)
+	_ caller18f4222330090ca47f03cb9579ec3dbd = new(client.Client)
 	_ HelloServer2Proxy                      = new(helloServer2Impl)
 )
 
-type binder174e4b300354f1e42979ca629e531277 interface {
-	BindFunc(source string, proxy interface{}) error
-}
-
-type caller174e4b300354f1e42979ca629e531277 interface {
-	Call(service string, opts []client.CallOption, args ...interface{}) (reps []interface{}, err error)
+type caller18f4222330090ca47f03cb9579ec3dbd interface {
+	Request2(service string, opts []client.CallOption, reqCount int, args ...interface{}) error
 }
 
 type HelloServer2Proxy interface {
-	Init(str string, opts ...client.CallOption) error
-	Hello(opts ...client.CallOption) (string, error)
+	Init(a0 *context.Context, a1 string, opts ...client.CallOption) (r0 error)
+	Hello(a0 *context.Context, opts ...client.CallOption) (r0 string, r1 error)
 }
 
 type helloServer2Impl struct {
-	caller174e4b300354f1e42979ca629e531277
+	caller18f4222330090ca47f03cb9579ec3dbd
 }
 
-func NewHelloServer2(b binder174e4b300354f1e42979ca629e531277) HelloServer2Proxy {
+func NewHelloServer2(b caller18f4222330090ca47f03cb9579ec3dbd) HelloServer2Proxy {
 	proxy := new(helloServer2Impl)
-	err := b.BindFunc("HelloServer2", proxy)
-	if err != nil {
-		panic(err)
-	}
-	c, ok := b.(caller174e4b300354f1e42979ca629e531277)
+	c, ok := b.(caller18f4222330090ca47f03cb9579ec3dbd)
 	if !ok {
 		panic("the argument is not implemented caller")
 	}
-	proxy.caller174e4b300354f1e42979ca629e531277 = c
+	proxy.caller18f4222330090ca47f03cb9579ec3dbd = c
 	return proxy
 }
 
-func (p helloServer2Impl) Init(str string, opts ...client.CallOption) error {
-	_, err := p.Call("HelloServer2.Init", opts, str)
-	return err
+func (p helloServer2Impl) Init(a0 *context.Context, a1 string, opts ...client.CallOption) (r0 error) {
+	r0 = p.Request2("HelloServer2.Init", opts, 2, a0, a1)
+	return
 }
 
-func (p helloServer2Impl) Hello(opts ...client.CallOption) (string, error) {
-	reps, err := p.Call("HelloServer2.Hello", opts)
-	r0, _ := reps[0].(string)
-	return r0, err
+func (p helloServer2Impl) Hello(a0 *context.Context, opts ...client.CallOption) (r0 string, r1 error) {
+	r1 = p.Request2("HelloServer2.Hello", opts, 1, a0, &r0)
+	return
 }

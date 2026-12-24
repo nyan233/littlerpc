@@ -1,14 +1,23 @@
 package main
 
 import (
+	"bytes"
+	"embed"
 	"fmt"
+	"sync"
+
+	"github.com/nyan233/littlerpc-example/internal/demo"
 	"github.com/nyan233/littlerpc/core/client"
+	"github.com/nyan233/littlerpc/core/common/context"
+	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/server"
-	"io/ioutil"
-	"os"
 )
 
+//go:embed main.go
+var files embed.FS
+
 type FileServer struct {
+	mu      sync.RWMutex
 	fileMap map[string][]byte
 }
 
@@ -16,44 +25,53 @@ func New() *FileServer {
 	return &FileServer{fileMap: make(map[string][]byte)}
 }
 
-func (fs *FileServer) SendFile(path string, data []byte) error {
+func (fs *FileServer) SendFile(_ *context.Context, path string, data []byte) error {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
 	fs.fileMap[path] = data
 	return nil
 }
 
-func (fs *FileServer) GetFile(path string) ([]byte, bool, error) {
-	bytes, ok := fs.fileMap[path]
-	return bytes, ok, nil
+func (fs *FileServer) GetFile(_ *context.Context, path string) ([]byte, bool, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	data, ok := fs.fileMap[path]
+	return data, ok, nil
 }
 
-func (fs *FileServer) OpenSysFile(path string) ([]byte, error) {
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	return ioutil.ReadAll(file)
+func (fs *FileServer) OpenSysFile(_ *context.Context, path string) ([]byte, error) {
+	return files.ReadFile(path)
 }
 
 func main() {
-	server := server.New(server.WithAddressServer(":1234"))
-	_ = server.RegisterClass("", New(), nil)
-	go server.Service()
-	client, err := client.New(client.WithAddress(":1234"))
+	const addr = "127.0.0.1:1238"
+	s := server.New(server.WithAddressServer(addr))
+	if err := s.RegisterClass("", New(), nil); err != nil {
+		panic(err)
+	}
+	demo.Start(s, addr)
+	defer s.Stop()
+
+	c, err := client.New(client.WithNsStorage(ns.NewFixedStorage([]string{addr})))
 	if err != nil {
 		panic(err)
 	}
-	proxy := NewFileServer(client)
-	fileBytes, err := proxy.OpenSysFile("./main.go")
+	defer c.Close()
+	proxy := NewFileServer(c)
+	ctx := context.Background()
+	fileBytes, err := proxy.OpenSysFile(ctx, "main.go")
 	if err != nil {
 		panic(err)
 	}
-	err = proxy.SendFile("main.go", fileBytes)
+	if err := proxy.SendFile(ctx, "main.go", fileBytes); err != nil {
+		panic(err)
+	}
+	data, ok, err := proxy.GetFile(ctx, "main.go")
 	if err != nil {
 		panic(err)
 	}
-	fileBytes, ok, _ := proxy.GetFile("main.go")
-	if !ok {
-		panic("no such file")
+	if !ok || !bytes.Equal(data, fileBytes) {
+		panic("file round trip failed")
 	}
-	fmt.Println(string(fileBytes))
+	fmt.Printf("main.go: %d bytes\n", len(data))
 }
