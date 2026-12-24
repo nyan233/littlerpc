@@ -1,82 +1,128 @@
 package prometheus
 
 import (
-	lContext "github.com/nyan233/littlerpc/core/common/context"
+	"errors"
+	"log"
+	"net"
+	"net/http"
+	"reflect"
+	"strconv"
+	"time"
+
+	"github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/middle/plugin"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
-	"net/http"
-	"reflect"
 )
 
 type Exporter struct {
 	plugin.AbstractServer
-	traffic      *prometheus.CounterVec
-	counter      *prometheus.CounterVec
-	intervalTime *prometheus.HistogramVec
+	traffic *prometheus.CounterVec
+	counter *prometheus.CounterVec
+	server  *http.Server
+	addr    net.Addr
 }
 
+// NewServer 保留原有插件入口。需要处理监听错误或关闭指标服务时可使用 Listen。
 func NewServer(addr string) plugin.ServerPlugin {
-	err := http.ListenAndServe(addr, promhttp.Handler())
+	exp, err := Listen(addr)
 	if err != nil {
 		panic(err)
 	}
-	exp := new(Exporter)
-	exp.traffic = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "traffic",
-		Help: "服务的出入口流量统计",
-	}, []string{"addr", "service", "type"})
-	exp.counter = prometheus.NewCounterVec(prometheus.CounterOpts{
-		Name: "counter",
-		Help: "服务调用次数统计",
-	}, []string{"addr", "service", "type"})
 	return exp
 }
 
-func (e *Exporter) Receive4S(pub *plugin.Context, msg *message.Message) perror.LErrorDesc {
-	addr := lContext.CheckLocalAddr(pub.PluginContext)
-	e.traffic.WithLabelValues(addr.String(), msg.GetServiceName(), "recv").Add(float64(msg.GetAndSetLength()))
-	e.counter.WithLabelValues(addr.String(), msg.GetServiceName(), "call_all").Inc()
-	return nil
-}
-
-func (e *Exporter) Call4S(pub *plugin.Context, args []reflect.Value, err perror.LErrorDesc) perror.LErrorDesc {
+// Listen 启动独立的指标服务，监听成功后即可将返回值传给 server.WithPlugin。
+func Listen(addr string) (*Exporter, error) {
+	listener, err := net.Listen("tcp", addr)
 	if err != nil {
-		addr := lContext.CheckLocalAddr(pub.PluginContext)
-		service := lContext.CheckInitData(pub.PluginContext).ServiceName
-		e.counter.WithLabelValues(addr.String(), service, "call_failed").Inc()
+		return nil, err
 	}
-	return nil
-}
-
-func (e *Exporter) AfterCall4S(pub *plugin.Context, args, results []reflect.Value, err perror.LErrorDesc) perror.LErrorDesc {
-	if err != nil {
-		addr := lContext.CheckLocalAddr(pub.PluginContext)
-		service := pub.PluginContext.Value("service").(string)
-		e.counter.WithLabelValues(addr.String(), service, "call_failed").Inc()
+	labels := []string{"addr", "service", "type"}
+	exp := &Exporter{
+		addr: listener.Addr(),
+		traffic: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "traffic",
+			Help: "RPC 收发消息的字节数",
+		}, labels),
+		counter: prometheus.NewCounterVec(prometheus.CounterOpts{
+			Name: "counter",
+			Help: "RPC 服务调用次数",
+		}, labels),
 	}
-	return nil
-}
-
-func (e *Exporter) Send4S(pub *plugin.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc {
-	if err != nil {
-		addr := lContext.CheckLocalAddr(pub.PluginContext)
-		service := lContext.CheckInitData(pub.PluginContext).ServiceName
-		e.counter.WithLabelValues(addr.String(), service, "call_failed").Inc()
+	registry := prometheus.NewRegistry()
+	registry.MustRegister(exp.traffic, exp.counter)
+	exp.server = &http.Server{
+		Handler:           promhttp.HandlerFor(registry, promhttp.HandlerOpts{}),
+		ReadHeaderTimeout: 5 * time.Second,
 	}
-	return nil
+	go func() {
+		if err := exp.server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Printf("prometheus: %v", err)
+		}
+	}()
+	return exp, nil
 }
 
-func (e *Exporter) AfterSend4S(pub *plugin.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc {
-	addr := lContext.CheckLocalAddr(pub.PluginContext)
-	service := lContext.CheckInitData(pub.PluginContext).ServiceName
-	if err != nil {
-		e.counter.WithLabelValues(addr.String(), service, "call_failed").Inc()
+// Addr 返回实际监听地址，包括使用端口 0 时分配的端口。
+func (e *Exporter) Addr() net.Addr { return e.addr }
+
+// Close 关闭指标服务。
+func (e *Exporter) Close() error { return e.server.Close() }
+
+func localAddr(ctx *context.Context) string {
+	if ctx.LocalAddr == nil {
+		return ""
+	}
+	return ctx.LocalAddr.String()
+}
+
+func (e *Exporter) Receive4S(ctx *context.Context, msg *message.Message) perror.LErrorDesc {
+	if msg.GetMsgType() != message.Call {
 		return nil
 	}
-	e.counter.WithLabelValues(addr.String(), service, "call_complete").Inc()
-	e.traffic.WithLabelValues(addr.String(), service, "send").Add(float64(msg.GetAndSetLength()))
+	addr := localAddr(ctx)
+	e.traffic.WithLabelValues(addr, ctx.ServiceName, "recv").Add(float64(msg.Length()))
+	e.counter.WithLabelValues(addr, ctx.ServiceName, "call_all").Inc()
+	return nil
+}
+
+// 这些阶段的错误会中止正常回包流程，不会再进入 AfterSend4S。
+func (e *Exporter) recordError(ctx *context.Context, err perror.LErrorDesc) perror.LErrorDesc {
+	if err != nil {
+		e.counter.WithLabelValues(localAddr(ctx), ctx.ServiceName, "call_failed").Inc()
+	}
+	return nil
+}
+
+func (e *Exporter) Call4S(ctx *context.Context, _ []reflect.Value, err perror.LErrorDesc) perror.LErrorDesc {
+	return e.recordError(ctx, err)
+}
+
+func (e *Exporter) AfterCall4S(ctx *context.Context, _, _ []reflect.Value, err perror.LErrorDesc) perror.LErrorDesc {
+	return e.recordError(ctx, err)
+}
+
+func (e *Exporter) Send4S(ctx *context.Context, _ *message.Message, err perror.LErrorDesc) perror.LErrorDesc {
+	return e.recordError(ctx, err)
+}
+
+func (e *Exporter) AfterSend4S(ctx *context.Context, msg *message.Message, err perror.LErrorDesc) perror.LErrorDesc {
+	if msg == nil || msg.GetMsgType() != message.Return {
+		return nil
+	}
+	if err != nil {
+		return e.recordError(ctx, err)
+	}
+	addr := localAddr(ctx)
+	e.traffic.WithLabelValues(addr, ctx.ServiceName, "send").Add(float64(msg.Length()))
+	// 业务方法返回的错误随响应发送，写入成功也要计入失败。
+	status := "call_complete"
+	if code := msg.MetaData.Load(message.ErrorCode); code != "" && code != strconv.Itoa(perror.Success) {
+		status = "call_failed"
+	}
+	e.counter.WithLabelValues(addr, ctx.ServiceName, status).Inc()
 	return nil
 }
