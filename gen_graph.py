@@ -1,6 +1,7 @@
-"""Generate a GitHub-friendly chart and latency tables from measured RPC runs."""
+"""Generate a Matplotlib chart and latency tables from measured RPC runs."""
 import argparse
 import csv
+from io import StringIO
 from pathlib import Path
 from statistics import median
 
@@ -71,58 +72,70 @@ def tables(data, rounds, count, source):
 
 
 def chart(data, rounds, count):
-    # A common zero and scale make bar lengths comparable across all four columns.
-    ink, muted, teal = "#172f46", "#526981", "#006b60"
-    svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="1120" height="802" '
-           'viewBox="0 0 1120 802" role="img" aria-labelledby="title desc">',
-           '<title id="title">Go RPC benchmark: throughput and P99 latency</title>',
-           '<desc id="desc">Median RPCs per second and P99 latency in milliseconds at '
-           '100, 500, 2000 and 5000 concurrent workers. Longer bars mean higher throughput.</desc>',
-           '<rect width="1120" height="802" fill="#ffffff" rx="12"/>',
-           '<g font-family="DejaVu Sans, Arial, sans-serif" font-size="18">']
+    from matplotlib import rc_context
+    from matplotlib.figure import Figure
+    from matplotlib.ticker import LogLocator
 
-    def text(x, y, label, size=18, color=ink, weight=400, align="start"):
-        svg.append(f'<text x="{x}" y="{y}" font-size="{size}" fill="{color}" '
-                   f'font-weight="{weight}" text-anchor="{align}">{label}</text>')
-
-    def bar(x, y, width, height, fill):
-        svg.append(f'<rect x="{x}" y="{y}" width="{width:.2f}" height="{height}" '
-                   f'rx="3" fill="{fill}"/>')
-
-    text(28, 44, "RPC throughput and P99 latency", 29, ink, 700)
-    text(1090, 43, "TCP loopback   /   Protobuf   /   10 µs delay", 17, muted, 400, "end")
+    # One legend for all four panels. Keep related configurations in the same column.
+    styles = {
+        "LittleRpc":       ("#bb2058", "o", "-"),
+        "LittleRpc-nbio":  ("#e37824", "s", "--"),
+        "LittleRpc-sync":  ("#667184", "x", "-."),
+        "LittleRpc-async": ("#8154aa", "P", "-."),
+        "arpc":            ("#d13c30", "^", "--"),
+        "arpc-async":      ("#8f573e", "v", "-."),
+        "gRPC":            ("#af8400", "D", "--"),
+        "Kitex":           ("#242933", "+", "--"),
+        "net/rpc":         ("#168064", "<", "--"),
+        "rpcx":            ("#2268b3", ">", "--"),
+    }
+    panels = (
+        ("tps", "(a)  Throughput"),
+        ("p99", "(b)  P99 latency"),
+        ("mean", "(c)  Mean latency"),
+        ("max", "(d)  Maximum latency"),
+    )
+    title = "RPC throughput and latency"
     sample = "1 run" if rounds == 1 else f"Median of {rounds} runs"
-    text(28, 78, f"{sample}   ·   {count:,} calls per run   ·   10 shared connections", 17, muted)
-    bar(16, 99, 1088, 69, "#eff4f8")
-    text(29, 128, "Framework", 19, ink, 700)
-    text(29, 154, "Server mode", 16, muted)
-    xs = [236 + 217 * i for i in range(4)]
-    for x, c in zip(xs, LEVELS):
-        text(x + 93, 128, f"{c:,} workers", 19, ink, 700, "middle")
-        text(x + 88, 154, "RPC/s", 16, muted, 400, "end")
-        text(x + 186, 154, "P99 ms", 16, muted, 400, "end")
+    svg = StringIO()
+    # Figure works without a display. Stable SVG IDs and no date keep reruns reproducible.
+    with rc_context({"font.family": "serif", "svg.fonttype": "none", "svg.hashsalt": "littlerpc"}):
+        fig = Figure(figsize=(14, 9.3))
+        axes = fig.subplots(2, 2, sharex=True)
+        fig.subplots_adjust(left=0.08, right=0.98, top=0.85, bottom=0.17, wspace=0.23, hspace=0.32)
+        fig.suptitle(title, fontsize=21)
+        fig.text(0.5, 0.92, f"{sample}   ·   {count:,} calls per run", ha="center", fontsize=12)
 
-    peak = max(d["tps"] for d in data.values())
-    y = 174
-    for name, label in NAMES.items():
-        if name == "LittleRpc-sync":
-            bar(16, y + 2, 1088, 36, "#eff4f8")
-            text(29, y + 26, "Additional server modes", 17, muted, 700)
-            y += 42
-        current = name == "LittleRpc"
-        if current:
-            bar(16, y, 1088, 54, "#e4f6f0")
-        text(29, y + 31, label, 19, teal if current else ink, 700 if current else 400)
-        for x, c in zip(xs, LEVELS):
-            d = data[name, c]
-            text(x + 88, y + 25, f"{d['tps']:,.0f}", 18, teal if current else ink, 700, "end")
-            text(x + 186, y + 25, f"{d['p99']:.2f}", 18, muted, 400, "end")
-            bar(x, y + 36, 186, 6, "#e6edf4")
-            bar(x, y + 36, 186 * d["tps"] / peak, 6, teal if current else "#6989ac")
-        y += 54
-    text(29, 783, "Bars show RPC/s on a shared scale. Higher throughput and lower P99 latency are better.", 16, muted)
-    svg.extend(["</g>", "</svg>"])
-    return "\n".join(svg) + "\n"
+        first = axes[0, 0]
+        first.set_xscale("log")
+        first.set_xticks(LEVELS, [f"{c:,}" for c in LEVELS])
+        for ax, (metric, heading) in zip(axes.flat, panels):
+            for name, (color, marker, line) in styles.items():
+                values = [data[name, c][metric] for c in LEVELS]
+                ax.plot(LEVELS, values, label=NAMES[name], color=color, marker=marker,
+                        linestyle=line, linewidth=1.6, markersize=6.5,
+                        zorder=3 if name == "LittleRpc" else 2)
+            ax.set_title(heading, loc="left", fontsize=15, pad=9)
+            if metric == "tps":
+                ax.set_ylabel("RPC/s", fontsize=12)
+                ax.set_ylim(bottom=0)
+                ax.yaxis.set_major_formatter("{x:,.0f}")
+            else:
+                ax.set_ylabel("ms (log scale)", fontsize=12)
+                ax.set_yscale("log")
+                ax.yaxis.set_major_locator(LogLocator(subs=(1, 2, 5)))
+                ax.yaxis.set_major_formatter("{x:g}")
+            ax.minorticks_off()
+            ax.tick_params(labelsize=12, labelbottom=True)
+            ax.grid(axis="y", color="0.9", linewidth=0.8)
+        for ax in axes[-1]:
+            ax.set_xlabel("Concurrent calls (log scale)", fontsize=12)
+        fig.legend(*first.get_legend_handles_labels(), ncol=5, loc="lower center",
+                   frameon=False, fontsize=13, columnspacing=1.6, borderaxespad=1.2)
+        fig.savefig(svg, format="svg", bbox_inches="tight", pad_inches=0.2,
+                    metadata={"Date": None, "Title": title})
+
+    return "\n".join(line.rstrip() for line in svg.getvalue().splitlines()) + "\n"
 
 
 if __name__ == "__main__":

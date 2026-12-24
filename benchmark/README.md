@@ -85,6 +85,9 @@ arpc 的 `async` 对应上游服务端的 `-a`。三组客户端仍然逐次等�
 如果相邻目录已有包含指定提交的 `rpcx-benchmark` 仓库，可跳过克隆。测试脚本用 `git archive`
 将指定版本导出到临时目录，直接引用本地 LittleRpc 源码构建 ddio 版本。
 
+绘图需要 Matplotlib，建议在 Python 虚拟环境中运行 `python3 -m pip install matplotlib`。
+压测和绘图可以在不同机器上执行，绘图无需图形桌面。
+
 ```sh
 git clone https://github.com/rpcxio/rpcx-benchmark.git ../rpcx-benchmark
 out=$(mktemp -d)
@@ -92,9 +95,13 @@ python3 benchmark/run.py --upstream ../rpcx-benchmark --out "$out/results.csv"
 python3 gen_graph.py "$out/results.csv"
 ```
 
-脚本会在输出目录生成 `comparison.svg` 和 `results.md`。需要快速验证环境时，可在运行
-`benchmark/run.py` 时加上 `--rounds 1 --requests 10000`。直接运行 `python3 gen_graph.py`
-会从仓库中的 [results.csv](./results.csv) 重新生成已发布的图表和明细。
+快速验证环境时，可为 `benchmark/run.py` 加上 `--rounds 1 --requests 10000`。
+已有完整的跨框架测试 CSV 时，只需运行 `python3 gen_graph.py /path/to/results.csv`。
+省略路径时，脚本读取仓库中的 [results.csv](./results.csv)。两种方式都会在 CSV 所在目录
+生成或覆盖 `comparison.svg` 和 `results.md`。
+
+四张子图依次展示吞吐量、P99 延迟、平均延迟和最大延迟。每个点取该配置在对应并发下的各轮中位数。
+并发数和延迟（毫秒）使用对数刻度，吞吐量（RPC/s）使用从零开始的线性刻度。
 
 ### 内置连接池
 
