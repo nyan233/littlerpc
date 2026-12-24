@@ -159,6 +159,11 @@ each open one connection. Later calls alternate between the two, even when calls
 An explicit `client.WithAddr(addr)` and a resolver that returns the same address share a pool.
 `WithMuxConnectionNumber` treats values below 1 as 1.
 
+The RPC's deadline and cancellation also apply while opening a connection. Calls waiting for
+the same connection can cancel independently. If the initiating call cancels the dial, a
+remaining caller can dial again with its own context. Cancellation after a successful dial
+leaves the shared connection open.
+
 **Idle connections close after one minute by default**, including the last connection to a node.
 The timer starts when the last call finishes. A call running a plugin, encoding a request, or
 waiting for a reply keeps the connection active. The idle timeout places no deadline on an RPC.
@@ -303,6 +308,11 @@ To use Go's standard networking library, TLS, or another protocol, implement the
 the server, register the two builders with `RegisterClientEngine` and `RegisterServerEngine` on
 [`transport.Manager`](./core/common/transport/engine_manager.go). Configure the same transport name
 on both ends.
+
+Starting in v0.5.1, custom client transports must implement
+`NewConn(ctx *rpcctx.Context, config NetworkClientConfig) (ConnAdapter, error)`.
+The first parameter is the [LittleRpc context](./core/common/context/context.go) of the call
+that starts the dial. Pass `ctx.OriginCtx` to your dialer and release the reference when dialing ends.
 
 Custom transports deliver data through `OnMessage` by default. If the transport supports read
 notifications, set `client.WithMessageParserOnRead()` and `server.WithMessageParserOnRead()`

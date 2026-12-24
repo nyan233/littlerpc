@@ -152,6 +152,10 @@ c, err := client.New(
 第二次请求建立第二条，后续交替复用。即使请求是串行的，也会按这个顺序建连。
 `client.WithAddr(addr)` 与名称解析返回相同地址时共用连接池。连接数小于 1 时按 1 处理。
 
+RPC 的取消和截止时间在拨号阶段也会生效。等待同一次拨号的调用可以独立取消。
+如果发起拨号的调用取消了这次拨号，仍在等待的调用可以用自己的上下文重新拨号。
+建连成功后，取消原调用不会关闭共享连接。
+
 **默认每条连接连续空闲 1 分钟后自动关闭**，包括节点的最后一条连接。下次请求按需重建。
 从最后一个调用结束开始计时，正在执行插件、编码或等待响应的调用都会阻止该连接被回收。
 这个超时不限制单次 RPC 的执行时间。
@@ -280,6 +284,11 @@ for _, reply := range replies {
 需要基于 Go 标准库的实现、TLS 或其他协议时，可实现[传输接口](./core/common/transport/transport.go)，
 在创建客户端和启动服务端之前，分别通过 [`transport.Manager`](./core/common/transport/engine_manager.go)
 的 `RegisterClientEngine` 和 `RegisterServerEngine` 注册，再用相同的传输名配置两端。
+
+从 v0.5.1 起，自定义客户端传输需要实现
+`NewConn(ctx *rpcctx.Context, config NetworkClientConfig) (ConnAdapter, error)`。
+第一个参数是发起拨号的调用所用的 [LittleRpc 上下文](./core/common/context/context.go)。
+将 `ctx.OriginCtx` 传给拨号函数，拨号结束后释放对上下文的引用。
 
 自定义传输默认通过 `OnMessage` 交付数据。若实现支持可读通知，可分别设置
 `client.WithMessageParserOnRead()` 和 `server.WithMessageParserOnRead()`，由 LittleRpc 管理读缓冲区。
