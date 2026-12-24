@@ -5,4 +5,5 @@ fuzz
 
 all.cover.out
 go.sum
+!cmd/protoc-gen-go-lrpc/**/go.sum
 /cmd/protoc-gen-go-lrpc/protoc-gen-go-lrpc.exe
