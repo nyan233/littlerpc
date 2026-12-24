@@ -24,6 +24,30 @@ func (*dispatchService) Check(ctx *rpcctx.Context, n int) (bool, error) {
 	return n == 42 && ctx.Err() == context.Canceled, nil
 }
 
+func TestReadReactors(t *testing.T) {
+	for _, network := range []string{transport.DDIOTCP, transport.DDIOUDS} {
+		t.Run(network, func(t *testing.T) {
+			s := New(WithNetwork(network), WithExecPoolArgument(1, 1, 8))
+			defer s.taskPool.Stop()
+			require.NoError(t, s.RegisterClass("pooled", new(dispatchService), nil))
+			require.Equal(t, 1, s.readReactors(1))
+			require.Equal(t, 2, s.readReactors(8))
+			require.Equal(t, 3, s.readReactors(9))
+
+			// One inline method can block the read loop for all other methods.
+			require.NoError(t, s.RegisterClass("inline", new(dispatchService), map[string]metadata.ProcessOption{
+				"Check": {SyncCall: true},
+			}))
+			require.Zero(t, s.readReactors(8))
+		})
+	}
+	for _, opt := range []Option{WithNetwork("custom"), WithDefaultProcessOption(metadata.ProcessOption{SyncCall: true})} {
+		s := New(opt, WithExecPoolArgument(1, 1, 8))
+		defer s.taskPool.Stop()
+		require.Zero(t, s.readReactors(8))
+	}
+}
+
 type replyConn struct {
 	transport.NilConn
 	replies chan []byte

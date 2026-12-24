@@ -8,6 +8,7 @@ import (
 	errno "github.com/nyan233/littlerpc/core/protocol/error"
 	"net"
 	"reflect"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -286,6 +287,27 @@ func (s *Server) Service() error {
 	return s.service()
 }
 
+// 普通 RPC 交给工作协程处理。减少同时轮询的 reactor，让每次 OnRead
+// 可以读到更多完整请求。同步方法直接占用 reactor，保留 ddio 的默认并行度。
+func (s *Server) readReactors(procs int) int {
+	sc := s.config.Load()
+	if sc.NetWork != transport2.DDIOTCP && sc.NetWork != transport2.DDIOUDS {
+		return 0
+	}
+	if sc.DefaultProcessOption.SyncCall {
+		return 0
+	}
+	reactors := (procs + 3) / 4
+	s.services.Range(func(_ string, method *metadata.Process) bool {
+		if method.Option.SyncCall {
+			reactors = 0
+			return false
+		}
+		return true
+	})
+	return reactors
+}
+
 func (s *Server) service() (err error) {
 	done, ack, ok := s.ev.Wait()
 	if !ok {
@@ -307,6 +329,7 @@ func (s *Server) service() (err error) {
 	builder := newEngine(transport2.NetworkServerConfig{
 		Addrs:     sc.Address,
 		KeepAlive: sc.KeepAlive,
+		Reactors:  s.readReactors(runtime.GOMAXPROCS(0)),
 	})
 	events := builder.EventDriveInter()
 	events.OnClose(s.onClose)
