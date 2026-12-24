@@ -95,6 +95,14 @@ func (rpc *call) exchangeValues(ctx *context2.Context, args ...any) perror.LErro
 	return rpc.exchange()
 }
 
+func (rpc *call) exchangeBytes(ctx *context2.Context, args ...[]byte) perror.LErrorDesc {
+	rpc.setContext(ctx)
+	for _, arg := range args {
+		rpc.request.AppendPayloads(arg)
+	}
+	return rpc.exchange()
+}
+
 func (rpc *call) encodeValues(args []any) perror.LErrorDesc {
 	for _, arg := range args {
 		data, err := rpc.cfg.Codec.Marshal(arg)
@@ -119,16 +127,17 @@ func (rpc *call) decodeValues(results ...any) perror.LErrorDesc {
 	return rpc.client.handleReturnError(rpc.response)
 }
 
-func (rpc *call) decodeRaw() ([]any, perror.LErrorDesc) {
-	var results []any
-	for iter := rpc.response.PayloadsIterator(); iter.Next(); {
-		var value any
-		if err := rpc.decodeValue(iter.Take(), &value); err != nil {
-			return nil, err
-		}
-		results = append(results, value)
+func (rpc *call) readPayloads() [][]byte {
+	iter := rpc.response.PayloadsIterator()
+	if iter.Tail() == 0 {
+		return nil
 	}
-	return results, rpc.client.handleReturnError(rpc.response)
+	results := make([][]byte, iter.Tail())
+	for i := range results {
+		// 响应会交还解析器，空载荷保留其返回值位置。
+		results[i] = append([]byte(nil), iter.Take()...)
+	}
+	return results
 }
 
 func (rpc *call) decodeValue(data []byte, dst any) perror.LErrorDesc {

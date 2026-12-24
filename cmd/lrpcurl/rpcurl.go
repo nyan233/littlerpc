@@ -4,24 +4,24 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"github.com/nyan233/littlerpc/cmd/lrpcurl/proxy"
-	"github.com/nyan233/littlerpc/core/client"
-	"github.com/nyan233/littlerpc/core/common/logger"
-	"github.com/nyan233/littlerpc/core/middle/ns"
-	"github.com/nyan233/littlerpc/core/server"
-	"github.com/nyan233/littlerpc/core/utils/convert"
-	flag "github.com/spf13/pflag"
 	"io"
 	"log"
 	"os"
 	"os/signal"
 	"strings"
 	"syscall"
-	"unsafe"
+
+	"github.com/nyan233/littlerpc/cmd/lrpcurl/proxy"
+	"github.com/nyan233/littlerpc/core/client"
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
+	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/middle/ns"
+	"github.com/nyan233/littlerpc/core/server"
+	flag "github.com/spf13/pflag"
 )
 
 type Caller interface {
-	RawCall(service string, opts []client.CallOption, args ...interface{}) (reps []interface{}, err error)
+	RawCall(service string, opts []client.CallOption, ctx *rpcctx.Context, args [][]byte) ([][]byte, error)
 }
 
 type OutType string
@@ -83,11 +83,15 @@ func parserOption(ctx context.Context, proxy proxy.LittleRpcReflectionProxy, cal
 		getMethodTable(ctx, proxy, *source, OutType(*outType), os.Stdout)
 	case CallFunc:
 		var rawArgs []json.RawMessage
-		err := json.Unmarshal(convert.StringToBytes(*call), &rawArgs)
+		err := json.Unmarshal([]byte(*call), &rawArgs)
 		if err != nil {
 			log.Fatalln(err)
 		}
-		callFunc(ctx, caller, *service, *(*[][]byte)(unsafe.Pointer(&rawArgs)), OutType(*outType), os.Stdout)
+		args := make([][]byte, len(rawArgs))
+		for i, arg := range rawArgs {
+			args[i] = arg
+		}
+		callFunc(ctx, caller, *service, args, OutType(*outType), os.Stdout)
 	default:
 		log.Fatalln("no implement option")
 	}
@@ -223,27 +227,27 @@ func anyOutFromJson(data any, ot OutType, w io.Writer) {
 	}
 }
 
-func callFunc(ctx context.Context, c Caller, service string, argsBytes [][]byte, ot OutType, w io.Writer) {
-	args := make([]interface{}, len(argsBytes)+1)
-	args[0] = ctx
-	for k, rawArg := range argsBytes {
-		err := json.Unmarshal(rawArg, &args[k+1])
-		if err != nil {
-			log.Fatalln(err)
+func callFunc(ctx context.Context, c Caller, service string, args [][]byte, ot OutType, w io.Writer) {
+	results, err := c.RawCall(service, nil, rpcctx.NewContext(ctx), args)
+	// lrpcurl 的最后一项始终是错误，零值的空载荷输出为 null。
+	out := make([]json.RawMessage, len(results)+1)
+	for i, result := range results {
+		if len(result) != 0 {
+			out[i] = result
 		}
 	}
-	reps, err := c.RawCall(service, nil, args...)
-	reps = append(reps, err)
-	switch ot {
-	case Text:
-		for _, rep := range reps {
-			bytes, err := json.Marshal(rep)
-			if err != nil {
-				log.Fatalln(err)
-			}
-			_, _ = fmt.Fprintln(w, string(bytes))
+	if err != nil {
+		data, marshalErr := json.Marshal(err)
+		if marshalErr != nil {
+			log.Fatalln(marshalErr)
 		}
-	default:
-		anyOutFromJson(reps, ot, w)
+		out[len(results)] = data
 	}
+	if ot == Text {
+		for _, item := range out {
+			anyOutFromJson(item, Json, w)
+		}
+		return
+	}
+	anyOutFromJson(out, ot, w)
 }

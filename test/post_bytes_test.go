@@ -42,15 +42,17 @@ func (p overwriteOnFreeParser) FreeMessage(msg *message.Message) {
 	p.Parser.FreeMessage(msg)
 }
 
+func overwriteFreedReplies(cfg *client.Config) {
+	factory := cfg.ParserFactory
+	cfg.ParserFactory = func(a msgparser.Allocator, size uint32) msgparser.Parser {
+		return overwriteOnFreeParser{factory(a, size)}
+	}
+}
+
 func TestPostWithBytes(t *testing.T) {
 	addr := integrationTCPAddress(t)
 	startIntegrationServer(t, transport.DDIOTCP, addr)
-	c := newIntegrationClient(t, transport.DDIOTCP, addr, client.WithMuxConnectionNumber(1), func(cfg *client.Config) {
-		factory := cfg.ParserFactory
-		cfg.ParserFactory = func(a msgparser.Allocator, size uint32) msgparser.Parser {
-			return overwriteOnFreeParser{factory(a, size)}
-		}
-	})
+	c := newIntegrationClient(t, transport.DDIOTCP, addr, client.WithMuxConnectionNumber(1), overwriteFreedReplies)
 	ctx, cancel := context2.WithTimeout(context2.Background(), integrationCallTimeout)
 	defer cancel()
 	ctx.Header.Store("prefix", "hello ")
@@ -212,12 +214,62 @@ func TestClientPluginPayloads(t *testing.T) {
 	if !okIn || len(args) != 3 || args[0] != ctx || args[1] != 2 || !okOut || len(results) != 1 || results[0] != &sum {
 		t.Fatalf("Request2 plugin got %#v, %#v", p.request, p.response)
 	}
-	if _, err := c.RawCall(add, nil, ctx, 7, 8); err != nil {
+	if _, err := c.RawCall(add, nil, ctx, [][]byte{[]byte("7"), []byte("8")}); err != nil {
 		t.Fatal(err)
 	}
-	args, okIn = p.request.([]any)
-	results, okOut = p.response.([]any)
-	if !okIn || len(args) != 3 || args[1] != 7 || !okOut || len(results) != 1 || results[0] != float64(15) {
+	rawArgs, okIn := p.request.([][]byte)
+	rawResults, okOut := p.response.([][]byte)
+	if !okIn || len(rawArgs) != 2 || string(rawArgs[0]) != "7" || string(rawArgs[1]) != "8" ||
+		!okOut || len(rawResults) != 1 || string(rawResults[0]) != "15" {
 		t.Fatalf("RawCall plugin got %#v, %#v", p.request, p.response)
+	}
+}
+
+func (*integrationMatrixService) RawValues(ctx *context2.Context, id int64, label string) (int64, int, string, error) {
+	return id, 0, ctx.Header.Load("prefix") + label, nil
+}
+
+func (*integrationMatrixService) NoValues(_ *context2.Context) error {
+	return nil
+}
+
+func TestRawCall(t *testing.T) {
+	addr := integrationTCPAddress(t)
+	startIntegrationServer(t, transport.DDIOTCP, addr)
+	c := newIntegrationClient(t, transport.DDIOTCP, addr, overwriteFreedReplies)
+	ctx, cancel := context2.WithTimeout(context2.Background(), integrationCallTimeout)
+	defer cancel()
+	ctx.Header.Store("prefix", "hello ")
+
+	const id = "9007199254740993"
+	args := [][]byte{[]byte(id), []byte(`"Alice"`)}
+	opts := []client.CallOption{client.WithCallPacker("gzip")}
+	values, err := c.RawCall(integrationServiceName+".RawValues", opts, ctx, args)
+	if err != nil || len(values) != 3 || string(values[0]) != id || values[1] != nil || string(values[2]) != `"hello Alice"` {
+		t.Fatalf("RawValues returned %q, %v", values, err)
+	}
+
+	values, err = c.RawCall(integrationServiceName+".NoValues", nil, ctx, nil)
+	if err != nil || len(values) != 0 {
+		t.Fatalf("NoValues returned %q, %v", values, err)
+	}
+
+	body := []byte{0xff, 0, 0x80, 0x42}
+	opts = []client.CallOption{client.WithCallCodec("gateway-test-string"), client.WithCallLRPCMuxWriter()}
+	values, err = c.RawCall(integrationServiceName+".Pair", opts, ctx, [][]byte{body})
+	if err != nil || len(values) != 2 || !bytes.Equal(values[0], body) || !bytes.Equal(values[1], body) {
+		t.Fatalf("binary Pair returned %x, %v", values, err)
+	}
+
+	const method = integrationServiceName + ".Greet"
+	values, err = c.RawCall(method, nil, ctx, [][]byte{[]byte(`{"name":"fail"}`)})
+	if err == nil || len(values) != 1 || string(values[0]) != `{"name":"fail"}` {
+		t.Fatalf("business error returned %q, %v", values, err)
+	}
+
+	cancel()
+	values, err = c.RawCall(method, nil, ctx, [][]byte{[]byte(`{}`)})
+	if !errors.Is(err, context.Canceled) || values != nil {
+		t.Fatalf("cancelled call returned %q, %v", values, err)
 	}
 }

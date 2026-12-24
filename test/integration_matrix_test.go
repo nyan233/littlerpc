@@ -108,10 +108,10 @@ func TestClientConnectionsPerNode(t *testing.T) {
 				case 1:
 					err = c.Post(method, []client.CallOption{client.WithAddr(addr)}, ctx, "", &peer)
 				case 2:
-					var replies []interface{}
-					replies, err = c.RawCall(method, nil, ctx, "")
-					if len(replies) == 1 {
-						peer, _ = replies[0].(string)
+					var replies [][]byte
+					replies, err = c.RawCall(method, nil, ctx, [][]byte{[]byte(`""`)})
+					if err == nil && len(replies) == 1 {
+						peer, err = strconv.Unquote(string(replies[0]))
 					}
 				}
 				if err != nil {
@@ -447,8 +447,8 @@ func TestIntegrationJSONRPC2(t *testing.T) {
 	)
 
 	assertIntegrationEcho(t, c, "json-rpc2")
-	replies, err := c.RawCall(integrationServiceName+".Add", nil, context2.Background(), 19, 23)
-	if err != nil || len(replies) != 1 || replies[0] != float64(42) {
+	replies, err := c.RawCall(integrationServiceName+".Add", nil, context2.Background(), [][]byte{[]byte("19"), []byte("23")})
+	if err != nil || len(replies) != 1 || string(replies[0]) != "42" {
 		t.Fatalf("RawCall Add = %v, %v, want [42], nil", replies, err)
 	}
 	assertIntegrationAdd(t, c, 21, 21, 42)

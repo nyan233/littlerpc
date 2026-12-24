@@ -1,7 +1,6 @@
 package client
 
 import (
-	"context"
 	"fmt"
 	"reflect"
 	"sync"
@@ -138,37 +137,24 @@ func (c *Client) Post(service string, opts []CallOption, ctx *context2.Context, 
 	return rpc.afterReceive(rsp, rpc.decodeValues(rsp))
 }
 
-// RawCall decodes the response values without requiring their types or count.
-// The first argument may be an RPC context or a standard Go context.
-func (c *Client) RawCall(service string, opts []CallOption, args ...interface{}) ([]interface{}, error) {
-	var ctx *context2.Context
-	if len(args) > 0 {
-		switch first := args[0].(type) {
-		case *context2.Context:
-			ctx = first
-			args = args[1:]
-		case context.Context:
-			ctx = context2.NewContext(first)
-			args = args[1:]
-		}
-	}
-	if ctx == nil {
-		ctx = context2.Background()
-	}
+// RawCall 按顺序直接收发已编码的业务参数和返回值，每个元素对应一个载荷。
+// ctx 独立于业务参数。业务错误与返回值一起返回，返回的字节由调用方持有。
+func (c *Client) RawCall(service string, opts []CallOption, ctx *context2.Context, args [][]byte) ([][]byte, error) {
 	rpc, err := c.newCall(service, opts)
 	if err != nil {
 		return nil, err
 	}
 	defer rpc.release()
-	if rpc.pluginCtx == nil {
-		err = rpc.exchangeValues(ctx, args...)
-	} else {
-		err = rpc.exchangeArgs(append([]any{ctx}, args...))
+	if rpc.pluginCtx != nil {
+		if err := c.pluginManager.Request4C(rpc.pluginCtx, args, rpc.request); err != nil {
+			return nil, err
+		}
 	}
-	if err != nil {
+	if err := rpc.exchangeBytes(ctx, args...); err != nil {
 		return nil, err
 	}
-	results, err := rpc.decodeRaw()
+	results := rpc.readPayloads()
+	err = c.handleReturnError(rpc.response)
 	if rpc.pluginCtx != nil {
 		err = rpc.afterReceive(results, err)
 	}
@@ -189,9 +175,7 @@ func (c *Client) PostWithBytes(service string, opts []CallOption, ctx *context2.
 			return nil, err
 		}
 	}
-	rpc.setContext(ctx)
-	rpc.request.AppendPayloads(req)
-	if err := rpc.exchange(); err != nil {
+	if err := rpc.exchangeBytes(ctx, req); err != nil {
 		return nil, err
 	}
 	return rpc.readBytes()

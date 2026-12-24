@@ -3,32 +3,32 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"testing"
+
 	"github.com/nyan233/littlerpc/cmd/lrpcurl/mocks"
 	"github.com/nyan233/littlerpc/cmd/lrpcurl/proxy"
 	"github.com/nyan233/littlerpc/core/client"
+	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/server"
-	"github.com/stretchr/testify/mock"
-	"io"
-	"testing"
 )
 
 func TestFeature(t *testing.T) {
-	defer func() {
-		if err := recover(); err != nil {
-			t.Log(err)
-		}
-	}()
 	inter := newMockReflectionProxy(t)
-	caller := newMockCaller(t)
+	caller := new(echoCaller)
 	for _, opt := range allSupportOption {
 		*option = opt
 		*source = "Hello"
 		*service = "Hello.Hello"
-		*call = `["hello-world",123456]`
+		*call = `["hello-world",9007199254740993]`
 		parserOption(context.Background(), inter, caller)
+	}
+	if len(caller.args) != 2 || string(caller.args[0]) != `"hello-world"` || string(caller.args[1]) != "9007199254740993" {
+		t.Fatalf("unexpected call arguments %q", caller.args)
 	}
 }
 
@@ -59,8 +59,6 @@ func TestMockInterface(t *testing.T) {
 			getAllCodec(context.Background(), inter, option.Format, option.Writer)
 			getAllPacker(context.Background(), inter, option.Format, option.Writer)
 			getArgType(context.Background(), inter, "Hello.Hello", option.Format, option.Writer)
-			callerMock := newMockCaller(t)
-			callFunc(context.Background(), callerMock, "Hello.Hello", [][]byte{[]byte(`"hello-world"`), []byte("123456")}, option.Format, option.Writer)
 		})
 	}
 }
@@ -126,19 +124,41 @@ func newMockReflectionProxy(t *testing.T) proxy.LittleRpcReflectionProxy {
 	return inter
 }
 
-func newMockCaller(t *testing.T) Caller {
-	callerMock := mocks.NewCaller(t)
-	callerMock.On("RawCall", mock.AnythingOfType("string"), *new([]client.CallOption),
-		context.Background(), mock.AnythingOfType("string"), mock.AnythingOfType("float64")).Return(
-		func(service string, opts []client.CallOption, args ...interface{}) []interface{} {
-			return args[1:]
-		},
-		func(service string, opts []client.CallOption, args ...interface{}) error {
-			if service != "Hello.Hello" {
-				return errors.New("service name is not found")
-			}
-			return errorhandler.Success
-		},
-	)
-	return callerMock
+type echoCaller struct {
+	args [][]byte
+	err  error
+}
+
+func (c *echoCaller) RawCall(_ string, _ []client.CallOption, _ *rpcctx.Context, args [][]byte) ([][]byte, error) {
+	c.args = args
+	return args, c.err
+}
+
+func TestCallFunc(t *testing.T) {
+	args := [][]byte{[]byte("9007199254740993"), []byte(`{"key":"value"}`), nil}
+	for _, tc := range []struct {
+		format OutType
+		want   string
+	}{
+		{Json, `[9007199254740993,{"key":"value"},null,null]` + "\n"},
+		{FormatJson, "[\n\t9007199254740993,\n\t{\n\t\t\"key\": \"value\"\n\t},\n\tnull,\n\tnull\n]\n"},
+		{Text, "9007199254740993\n{\"key\":\"value\"}\nnull\nnull\n"},
+	} {
+		var out bytes.Buffer
+		callFunc(context.Background(), new(echoCaller), "Test.Echo", args, tc.format, &out)
+		if out.String() != tc.want {
+			t.Errorf("%s output = %q, want %q", tc.format, out.String(), tc.want)
+		}
+	}
+}
+
+func TestCallFuncBusinessError(t *testing.T) {
+	var out bytes.Buffer
+	c := &echoCaller{err: errorhandler.ErrServer}
+	callFunc(context.Background(), c, "Test.Echo", [][]byte{[]byte(`"partial"`)}, Json, &out)
+	var values []json.RawMessage
+	if err := json.Unmarshal(out.Bytes(), &values); err != nil || len(values) != 2 ||
+		string(values[0]) != `"partial"` || !bytes.Contains(values[1], []byte(c.err.Error())) {
+		t.Fatalf("expected a result and an RPC error, got %s", out.Bytes())
+	}
 }
