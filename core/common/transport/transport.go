@@ -23,8 +23,8 @@ type ClientEngine interface {
 // ConnAdapter
 // 这个接口定义的实现应该是线程安全的, 可以安全地被多个goroutine共享
 // 而且其指针不应该随便变动, 至少在OnClose()完成调用之前不可以变动
-// 接口中的方法应该是Sync style, 即方法执行完成后所有任务均已完成, 比如Read()为非
-// 阻塞接口的话则不满足要求, 需要实现传输层的框架提供一个Sync style的封装, 否则则会串包
+// OnRead 在同一连接上串行调用。回调中的 Read 使用调用者的缓冲区，暂无数据时
+// 返回 EAGAIN 或 EWOULDBLOCK。Write 返回后调用者可以立即复用写缓冲区。
 type ConnAdapter interface {
 	// SetSource Source主要用于server/client将连接的相关资源
 	// 比如: parser/writer/buffer等附加到conn中, 可以降低map查找的开销
@@ -53,6 +53,15 @@ type EventDriveInter interface {
 	OnMessage(func(conn ConnAdapter, data []byte))
 	OnOpen(func(conn ConnAdapter))
 	OnClose(func(conn ConnAdapter, err error))
+}
+
+// BindReader 内置传输始终由解析器读取。自定义传输默认交付数据，也可以选择可读通知。
+func BindReader(events EventDriveInter, useOnRead bool, onRead func(ConnAdapter), onMessage func(ConnAdapter, []byte)) {
+	if _, builtin := events.(*ddioEngine); builtin || useOnRead {
+		events.OnRead(onRead)
+	} else {
+		events.OnMessage(onMessage)
+	}
 }
 
 type NewServerBuilder func(NetworkServerConfig) ServerBuilder

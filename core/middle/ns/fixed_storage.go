@@ -3,6 +3,7 @@ package ns
 import (
 	"net"
 	"strconv"
+	"strings"
 )
 
 type fixedStorage struct {
@@ -13,25 +14,16 @@ type fixedStorage struct {
 func NewFixedStorage(addrList []string) Storage {
 	s := new(fixedStorage)
 	for _, addr := range addrList {
-		host, port, err := net.SplitHostPort(addr)
+		node := Node{Addr: addr, Priority: 1}
+		// Unix socket 名称可以带 unix:// 前缀或包含冒号，保留原始地址交给传输层。
+		host, port, err := net.SplitHostPort(strings.TrimPrefix(addr, "tcp://"))
 		if err == nil {
-			portUint, err := strconv.ParseUint(port, 10, 64)
-			if err != nil {
-				panic(err)
+			if portUint, err := strconv.ParseUint(port, 10, 16); err == nil {
+				node.Ip = net.ParseIP(host)
+				node.Port = uint32(portUint)
 			}
-			s.nodeList = append(s.nodeList, Node{
-				Ip:       net.ParseIP(host),
-				Port:     uint32(portUint),
-				Addr:     addr,
-				Priority: 1,
-			})
-		} else {
-			// 可能是unix sock地址
-			s.nodeList = append(s.nodeList, Node{
-				Addr:     addr,
-				Priority: 1,
-			})
 		}
+		s.nodeList = append(s.nodeList, node)
 	}
 	return s
 }
