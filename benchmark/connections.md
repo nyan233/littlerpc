@@ -25,7 +25,7 @@
 [2025 年的重构](https://github.com/nyan233/littlerpc/commit/d2082cef5e49e63133e29a19f2abc5e3409310f8)
 改成了[按地址缓存一条连接](https://github.com/nyan233/littlerpc/blob/b4ab6abb0cefb50ada0aa842206d14f75194b81a/core/client/client.go#L249-L276)。本页测试时 `WithMuxConnectionNumber` 只写入配置，拨号路径没有读取这个值。
 当时指定 `WithMuxConnectionNumber(32)` 后，单个客户端请求同一地址时，系统仍只报告 1 条已建立的 TCP 连接。
-现已恢复[每个节点按需建连](../README.md#客户端连接池)，新结果见[内置连接池压测](./pool.md)。
+现已恢复[每个节点按需建连](../README.zh-CN.md#客户端连接池)，新结果见[内置连接池压测](./pool.md)。
 主表通过 10 个独立客户端建立 10 条连接。此处额外使用压测专用的拨号适配器，
 让同一个客户端、同一个 ddio 引擎连接同一个 TCP 地址多次。两组还存在名称解析路径的差异。
 
