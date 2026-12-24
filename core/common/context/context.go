@@ -2,9 +2,10 @@ package context
 
 import (
 	"context"
-	"github.com/nyan233/littlerpc/core/container"
 	"net"
 	"time"
+
+	"github.com/nyan233/littlerpc/core/container"
 )
 
 // Context 非线程安全, 跨线程传递需要调用Clone
@@ -73,6 +74,14 @@ func WithCancelOfOrigin(ctx context.Context) (*Context, func()) {
 
 func WithCancel(ctx *Context) (*Context, func()) {
 	newOCtx, cancelFn := context.WithCancel(ctx.OriginCtx)
+	newCtx := ctx.Clone()
+	newCtx.OriginCtx = newOCtx
+	newCtx.localStorage = ctx.localStorage
+	return newCtx, cancelFn
+}
+
+func WithTimeout(ctx *Context, timeout time.Duration) (*Context, func()) {
+	newOCtx, cancelFn := context.WithTimeout(ctx.OriginCtx, timeout)
 	newCtx := ctx.Clone()
 	newCtx.OriginCtx = newOCtx
 	newCtx.localStorage = ctx.localStorage
