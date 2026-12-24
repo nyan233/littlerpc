@@ -28,6 +28,12 @@ jobs:
         if: matrix.os == 'macos-latest'
         run:
           bash ./macos_init.sh
+      - name: Compile RPC examples
+        working-directory: example
+        run: go test -mod=readonly ./...
+      - name: Test Prometheus plugin
+        working-directory: plugins/metrics/prometheus
+        run: go test -mod=readonly ./...
       - name: Test Go 1.19 compatibility
         if: matrix.go_version == '1.19.x'
         run: go test -mod=readonly ./...
