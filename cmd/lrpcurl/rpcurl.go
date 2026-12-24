@@ -98,7 +98,6 @@ func dial() *client.Client {
 		client.WithCustomLogger(logger.NilLogger{}),
 		client.WithNoMuxWriter(),
 		client.WithMuxConnection(false),
-		client.WithProtocol("std_tcp"),
 		client.WithStackTrace(),
 		client.WithNsStorage(ns.NewFixedStorage([]string{*serverAddr})),
 	)

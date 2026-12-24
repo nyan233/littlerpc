@@ -16,6 +16,8 @@ import (
 	"github.com/nyan233/littlerpc/core/client"
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/logger"
+	"github.com/nyan233/littlerpc/core/common/msgparser"
+	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	server2 "github.com/nyan233/littlerpc/core/server"
 )
@@ -39,17 +41,18 @@ func (s *integrationMatrixService) Add(_ *context2.Context, a, b int64) (int64, 
 	return a + b, nil
 }
 
-func TestIntegrationTransportMatrix(t *testing.T) {
-	transports := []struct {
-		name    string
-		network string
-		unix    bool
-	}{
-		{name: "nbio_tcp", network: "nbio_tcp"},
-		{name: "std_tcp", network: "std_tcp"},
-		{name: "nbio_unix", network: "nbio_unix", unix: true},
+func integrationAddress(t *testing.T, network string) string {
+	t.Helper()
+	if network == transport.DDIOUDS {
+		if runtime.GOOS == "windows" {
+			t.Skip("ddio does not support Unix domain sockets on Windows")
+		}
+		return integrationUnixAddress(t)
 	}
+	return integrationTCPAddress(t)
+}
 
+func TestIntegrationTransportMatrix(t *testing.T) {
 	modes := []struct {
 		name   string
 		option client.Option
@@ -58,31 +61,45 @@ func TestIntegrationTransportMatrix(t *testing.T) {
 		{name: "mux", option: client.WithMuxWriter()},
 	}
 
-	for _, transport := range transports {
-		transport := transport
+	for _, network := range []string{transport.DDIOTCP, transport.DDIOUDS} {
 		for _, mode := range modes {
-			mode := mode
-			t.Run(transport.name+"/"+mode.name, func(t *testing.T) {
-				if transport.unix && runtime.GOOS == "windows" {
-					t.Skip("Unix domain sockets are unavailable on Windows")
-				}
-				address := integrationTCPAddress(t)
-				if transport.unix {
-					address = integrationUnixAddress(t)
-				}
-				startIntegrationServer(t, transport.network, address)
-				exerciseIntegrationProtocol(t, transport.network, address, mode.option)
+			t.Run(network+"/"+mode.name, func(t *testing.T) {
+				address := integrationAddress(t, network)
+				startIntegrationServer(t, network, address)
+				exerciseIntegrationProtocol(t, network, address, mode.option)
 			})
 		}
 	}
 }
 
+func TestUnregisteredTransport(t *testing.T) {
+	const scheme = "not-registered"
+	if _, err := client.New(client.WithNetWork(scheme)); err == nil || !strings.Contains(err.Error(), scheme) {
+		t.Fatalf("expected client transport error for %q, got %v", scheme, err)
+	}
+	s := server2.New(server2.WithNetwork(scheme))
+	if err := s.Service(); err == nil || !strings.Contains(err.Error(), scheme) {
+		t.Fatalf("expected server transport error for %q, got %v", scheme, err)
+	}
+}
+
+type readerOnlyParser struct{ msgparser.Parser }
+
+func (p readerOnlyParser) Parse([]byte) ([]msgparser.ParserMessage, error) {
+	return nil, fmt.Errorf("expected ParseOnReader for the built-in transport")
+}
+
 func TestIntegrationOnRead(t *testing.T) {
-	for _, network := range []string{"std_tcp", "nbio_tcp"} {
+	factory := func(alloc msgparser.Allocator, size uint32) msgparser.Parser {
+		return readerOnlyParser{msgparser.NewLRPCTrait(alloc, size)}
+	}
+	for _, network := range []string{transport.DDIOTCP, transport.DDIOUDS} {
 		t.Run(network, func(t *testing.T) {
-			address := integrationTCPAddress(t)
-			startIntegrationServer(t, network, address, server2.WithMessageParserOnRead(), server2.WithReadBufferSize(4096))
-			c := newIntegrationClient(t, network, address, client.WithMessageParserOnRead(), client.WithMuxConnectionNumber(1))
+			address := integrationAddress(t, network)
+			startIntegrationServer(t, network, address, server2.WithReadBufferSize(1),
+				func(cfg *server2.Config) { cfg.ParserFactory = factory })
+			c := newIntegrationClient(t, network, address,
+				func(cfg *client.Config) { cfg.ParserFactory = factory })
 			assertIntegrationEcho(t, c, "first")
 			assertIntegrationLargeEcho(t, c, strings.Repeat("a", 32<<10))
 			assertIntegrationEcho(t, c, "last")
@@ -113,10 +130,10 @@ func TestIntegrationGzip(t *testing.T) {
 		mode := mode
 		t.Run(mode.name, func(t *testing.T) {
 			address := integrationTCPAddress(t)
-			startIntegrationServer(t, "nbio_tcp", address)
+			startIntegrationServer(t, transport.DDIOTCP, address)
 			exerciseIntegrationProtocol(
 				t,
-				"nbio_tcp",
+				transport.DDIOTCP,
 				address,
 				mode.option,
 				client.WithPacker("gzip"),
@@ -124,7 +141,7 @@ func TestIntegrationGzip(t *testing.T) {
 
 			c := newIntegrationClient(
 				t,
-				"nbio_tcp",
+				transport.DDIOTCP,
 				address,
 				mode.option,
 				client.WithPacker("gzip"),
@@ -136,7 +153,7 @@ func TestIntegrationGzip(t *testing.T) {
 
 func TestIntegrationMuxFragmentBoundary(t *testing.T) {
 	address := integrationTCPAddress(t)
-	startIntegrationServer(t, "nbio_tcp", address)
+	startIntegrationServer(t, transport.DDIOTCP, address)
 
 	cases := []struct {
 		name string
@@ -148,7 +165,7 @@ func TestIntegrationMuxFragmentBoundary(t *testing.T) {
 	for _, tc := range cases {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
-			c := newIntegrationClient(t, "nbio_tcp", address, client.WithMuxWriter())
+			c := newIntegrationClient(t, transport.DDIOTCP, address, client.WithMuxWriter())
 			assertIntegrationLargeEcho(t, c, strings.Repeat("m", tc.size))
 		})
 	}
@@ -156,10 +173,10 @@ func TestIntegrationMuxFragmentBoundary(t *testing.T) {
 
 func TestIntegrationJSONRPC2(t *testing.T) {
 	address := integrationTCPAddress(t)
-	startIntegrationServer(t, "nbio_tcp", address)
+	startIntegrationServer(t, transport.DDIOTCP, address)
 	c := newIntegrationClient(
 		t,
-		"nbio_tcp",
+		transport.DDIOTCP,
 		address,
 		client.WithJsonRpc2Writer(),
 	)
@@ -173,7 +190,7 @@ func TestIntegrationJSONRPC2(t *testing.T) {
 
 	cLarge := newIntegrationClient(
 		t,
-		"nbio_tcp",
+		transport.DDIOTCP,
 		address,
 		client.WithJsonRpc2Writer(),
 	)
@@ -182,7 +199,7 @@ func TestIntegrationJSONRPC2(t *testing.T) {
 
 	cConcurrent := newIntegrationClient(
 		t,
-		"nbio_tcp",
+		transport.DDIOTCP,
 		address,
 		client.WithJsonRpc2Writer(),
 	)
@@ -363,12 +380,12 @@ func startIntegrationServer(t *testing.T, network, address string, options ...se
 
 	t.Cleanup(func() {
 		if err := s.Stop(); err != nil {
-			t.Logf("stop integration server: %v", err)
+			t.Errorf("stop integration server: %v", err)
 		}
 		select {
 		case err := <-serviceDone:
 			if err != nil {
-				t.Logf("integration server exited with error: %v", err)
+				t.Errorf("integration server exited with error: %v", err)
 			}
 		case <-time.After(integrationCallTimeout):
 			t.Errorf("integration server did not stop within %s", integrationCallTimeout)
@@ -401,11 +418,11 @@ func newIntegrationClient(
 		}()
 		select {
 		case err := <-closed:
-			if err != nil && !strings.Contains(err.Error(), "already closed") {
-				t.Logf("close integration client: %v", err)
+			if err != nil {
+				t.Errorf("close integration client: %v", err)
 			}
 		case <-time.After(2 * time.Second):
-			t.Logf("close integration client timed out")
+			t.Errorf("close integration client timed out")
 		}
 	})
 	return c
@@ -429,13 +446,8 @@ func waitForIntegrationServer(t *testing.T, network, address string) {
 	t.Helper()
 
 	socketNetwork := "tcp"
-	if strings.Contains(network, "unix") {
+	if network == transport.DDIOUDS {
 		socketNetwork = "unix"
-		if runtime.GOOS == "windows" {
-			if err := os.Remove(address); err != nil && !os.IsNotExist(err) {
-				t.Logf("remove stale Unix socket: %v", err)
-			}
-		}
 	}
 
 	deadline := time.Now().Add(integrationCallTimeout)

@@ -59,15 +59,15 @@ func New(opts ...Option) (*Client, error) {
 	client.logger = config.Logger
 	client.eHandle = config.ErrHandler
 	// init engine
-	client.engine = transport2.Manager.GetClientEngine(config.NetWork)()
+	newEngine := transport2.Manager.GetClientEngine(config.NetWork)
+	if newEngine == nil {
+		return nil, fmt.Errorf("LRPC: unregistered client transport %q", config.NetWork)
+	}
+	client.engine = newEngine()
 	eventD := client.engine.EventDriveInter()
 	eventD.OnOpen(client.onOpen)
 	eventD.OnClose(client.onClose)
-	if config.RegisterMPOnRead {
-		eventD.OnRead(client.onRead)
-	} else {
-		eventD.OnMessage(client.onMessage)
-	}
+	transport2.BindReader(eventD, config.RegisterMPOnRead, client.onRead, client.onMessage)
 	// init ErrHandler
 	client.eHandle = config.ErrHandler
 	// plugins

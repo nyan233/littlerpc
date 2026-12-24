@@ -1,7 +1,6 @@
 package server
 
 import (
-	"github.com/lesismal/llib/std/crypto/tls"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
@@ -13,8 +12,7 @@ import (
 )
 
 type Config struct {
-	TlsConfig *tls.Config
-	// 使用的传输协议，默认实现tcp&websocket
+	// 使用的传输协议，默认使用 ddio_tcp
 	NetWork   string
 	Address   []string
 	KeepAlive bool
@@ -38,6 +36,6 @@ type Config struct {
 	OpenReflection bool
 	// 默认的Service配置
 	DefaultProcessOption metadata.ProcessOption
-	//
+	// 自定义传输是否使用 OnRead，内置传输始终使用 OnRead
 	RegisterMPOnRead bool
 }

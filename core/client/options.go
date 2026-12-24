@@ -1,11 +1,11 @@
 package client
 
 import (
-	"crypto/tls"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	msgwriter2 "github.com/nyan233/littlerpc/core/common/msgwriter"
+	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/codec"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/middle/packer"
@@ -34,7 +34,7 @@ func WithDefault() Option {
 		WithCustomLogger(logger.DefaultLogger)(config)
 		WithPacker(message.DefaultPacker)(config)
 		WithCodec(message.DefaultCodec)(config)
-		WithNetWork("nbio_tcp")(config)
+		WithNetWork(transport.DDIOTCP)(config)
 		WithMuxConnectionNumber(8)(config)
 		WithNoStackTrace()(config)
 		WithPoolSize(0)(config)
@@ -68,12 +68,6 @@ func WithKeepAlive(timeOut time.Duration) Option {
 	return func(config *Config) {
 		config.KeepAlive = false
 		config.KeepAliveTimeout = timeOut
-	}
-}
-
-func WithTlsClient(tlsC *tls.Config) Option {
-	return func(config *Config) {
-		config.TlsConfig = tlsC
 	}
 }
 

@@ -1,7 +1,6 @@
 package client
 
 import (
-	"crypto/tls"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
@@ -15,8 +14,6 @@ import (
 )
 
 type Config struct {
-	// Tls相关的配置
-	TlsConfig *tls.Config
 	// 服务器的地址
 	// 当配置了地址解析器和负载均衡器的时候，此项将被忽略
 	ServerAddr string
@@ -51,6 +48,6 @@ type Config struct {
 	ParserFactory   msgparser.Factory
 	// 是否启用调试模式
 	Debug bool
-	// 是否注册MessageParser-OnRead接口
+	// 自定义传输是否使用 OnRead，内置传输始终使用 OnRead
 	RegisterMPOnRead bool
 }

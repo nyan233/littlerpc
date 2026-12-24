@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"os"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -14,6 +13,7 @@ import (
 	context2 "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/metadata"
+	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	server2 "github.com/nyan233/littlerpc/core/server"
 	"github.com/nyan233/littlerpc/plugins/metrics"
@@ -110,22 +110,19 @@ func TestServerAndClient(t *testing.T) {
 			bilog.WithLowBuffer(0), bilog.WithTopBuffer(0)))),
 		server2.WithOpenLogger(false),
 		server2.WithDebug(false),
-		// server2.WithMessageParserOnRead(),
-		// server2.WithPlugin(pLogger.New(os.Stdout)),
 	}
 	baseClientOpts := []client.Option{
 		client.WithMuxConnectionNumber(16),
 		client.WithStackTrace(),
 	}
 	testRunConfigs := []struct {
-		TestName                         string
-		NoAbleUsageNoTransactionProtocol bool
-		ServerOptions                    []server2.Option
-		ClientOptions                    []client.Option
-		CallOptions                      map[string][]client.CallOption
+		TestName      string
+		ServerOptions []server2.Option
+		ClientOptions []client.Option
+		CallOptions   map[string][]client.CallOption
 	}{
 		{
-			TestName:      "TestLRPCProtocol-%s-NoMux-NonTls",
+			TestName:      "TestLRPCProtocol-%s-NoMux",
 			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithNoMuxWriter()),
 			CallOptions: map[string][]client.CallOption{
@@ -136,7 +133,7 @@ func TestServerAndClient(t *testing.T) {
 			},
 		},
 		{
-			TestName:      "TestLRPCProtocol-%s-Mux-NonTls",
+			TestName:      "TestLRPCProtocol-%s-Mux",
 			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithMuxWriter()),
 			CallOptions: map[string][]client.CallOption{
@@ -147,35 +144,26 @@ func TestServerAndClient(t *testing.T) {
 			},
 		},
 		{
-			TestName:      "TestLRPCProtocol-%s-NoMux-Gzip-NonTls",
+			TestName:      "TestLRPCProtocol-%s-NoMux-Gzip",
 			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithNoMuxWriter(), client.WithPacker("gzip")),
 		},
 		{
-			TestName:      "TestLRPCProtocol-%s-Mux-Gzip-NonTls",
+			TestName:      "TestLRPCProtocol-%s-Mux-Gzip",
 			ServerOptions: baseServerOpts,
 			ClientOptions: append(baseClientOpts, client.WithMuxWriter(), client.WithPacker("gzip")),
 		},
 		{
-			TestName:                         "TestJsonRPC2-%s-SingleProtocol-NonTls",
-			ServerOptions:                    baseServerOpts,
-			ClientOptions:                    append(baseClientOpts, client.WithJsonRpc2Writer()),
-			NoAbleUsageNoTransactionProtocol: true,
+			TestName:      "TestJsonRPC2-%s-SingleProtocol",
+			ServerOptions: baseServerOpts,
+			ClientOptions: append(baseClientOpts, client.WithJsonRpc2Writer()),
 		},
 	}
-	networks := []string{"nbio_tcp", "std_tcp", "nbio_ws"}
+	networks := []string{transport.DDIOTCP, transport.DDIOUDS}
 	for _, network := range networks {
 		for _, runConfig := range testRunConfigs {
-			if runConfig.NoAbleUsageNoTransactionProtocol {
-				switch network {
-				case "nbio_tcp":
-					continue
-				case "std_tcp":
-					continue
-				}
-			}
 			t.Run(fmt.Sprintf(runConfig.TestName, network), func(t *testing.T) {
-				address := integrationTCPAddress(t)
+				address := integrationAddress(t, network)
 				testServerAndClient(t, network, address,
 					append([]server2.Option{server2.WithNetwork(network), server2.WithAddressServer(address)}, runConfig.ServerOptions...),
 					append([]client.Option{client.WithNetWork(network), client.WithNsStorage(ns.NewFixedStorage([]string{address}))}, runConfig.ClientOptions...),
@@ -302,7 +290,7 @@ func TestBalance(t *testing.T) {
 	go server.Service()
 	defer server.Stop()
 	for _, address := range addrList {
-		waitForIntegrationServer(t, "nbio_tcp", address)
+		waitForIntegrationServer(t, transport.DDIOTCP, address)
 	}
 	c1, err := client.New(
 		client.WithNsStorage(ns.NewFixedStorage(addrList)),
@@ -328,20 +316,17 @@ func TestBalance(t *testing.T) {
 }
 
 func TestUnixSocket(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Unix domain sockets are unavailable on Windows")
-	}
-	address := integrationUnixAddress(t)
+	address := integrationAddress(t, transport.DDIOUDS)
 	s := server2.New(
-		server2.WithNetwork("nbio_unix"),
+		server2.WithNetwork(transport.DDIOUDS),
 		server2.WithAddressServer(address),
 	)
 	err := s.RegisterClass("HelloTest", new(HelloTest), nil)
 	require.NoError(t, err)
 	go s.Service()
 	t.Cleanup(func() { _ = s.Stop() })
-	waitForIntegrationServer(t, "nbio_unix", address)
-	c := newIntegrationClient(t, "nbio_unix", address)
+	waitForIntegrationServer(t, transport.DDIOUDS, address)
+	c := newIntegrationClient(t, transport.DDIOUDS, "unix://"+address)
 	cp := NewHelloTest(c)
 	err = cp.Add(context2.Background(), 1024)
 	require.NoError(t, err)

@@ -1,12 +1,12 @@
 package server
 
 import (
-	"github.com/lesismal/llib/std/crypto/tls"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	logger2 "github.com/nyan233/littlerpc/core/common/logger"
 	"github.com/nyan233/littlerpc/core/common/metadata"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
+	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/plugin"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/internal/pool"
@@ -36,7 +36,7 @@ func WithDefaultServer() Option {
 	return func(config *Config) {
 		WithLogger(logger2.DefaultLogger)(config)
 		WithKeepAlive(false, time.Second*120)(config)
-		WithNetwork("nbio_tcp")(config)
+		WithNetwork(transport.DDIOTCP)(config)
 		WithNoStackTrace()(config)
 		WithExecPoolArgument(int32(runtime.NumCPU()*8), pool.MaxTaskPoolSize, 2048)(config)
 		WithTraitMessageParser()(config)
@@ -51,12 +51,6 @@ func WithDefaultServer() Option {
 func WithAddressServer(adds ...string) Option {
 	return func(config *Config) {
 		config.Address = append(config.Address, adds...)
-	}
-}
-
-func WithTlsServer(tlsC *tls.Config) Option {
-	return func(config *Config) {
-		config.TlsConfig = tlsC
 	}
 }
 

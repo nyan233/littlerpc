@@ -45,8 +45,6 @@ type Server struct {
 	// Server 提供的所有资源, 一个资源即一组服务的集合
 	// 主要供reflection使用
 	sources *container.RCUMap[string, *metadata.Source]
-	// Server Engine
-	server transport2.ServerEngine
 	// 任务池
 	taskPool pool.TaskPool[string]
 	// logger
@@ -91,20 +89,6 @@ func applyConfig(server *Server, opts []Option) {
 	} else {
 		server.logger = logger.DefaultLogger
 	}
-	builder := transport2.Manager.GetServerEngine(sc.NetWork)(transport2.NetworkServerConfig{
-		Addrs:     sc.Address,
-		KeepAlive: sc.KeepAlive,
-		TLSPubPem: nil,
-	})
-	eventD := builder.EventDriveInter()
-	eventD.OnMessage(server.onMessage)
-	eventD.OnClose(server.onClose)
-	eventD.OnOpen(server.onOpen)
-	if sc.RegisterMPOnRead {
-		eventD.OnRead(server.onRead)
-	}
-	// server engine
-	server.server = builder.Server()
 	// init ErrorHandler
 	server.eHandle = sc.ErrHandler
 	// init plugin manager
@@ -296,33 +280,45 @@ func (s *Server) RegisterAnonymousFunc(service string, fn interface{}, option *m
 }
 
 func (s *Server) Service() error {
-	s.ev.Entry(int(_Start))
+	if !s.ev.Entry(int(_Start)) {
+		return errors.New("server already running")
+	}
 	return s.service()
 }
 
-func (s *Server) service() error {
-	s.pManager.setupAll(s)
-	err := s.server.Start()
-	if err != nil {
-		return err
-	}
+func (s *Server) service() (err error) {
 	done, ack, ok := s.ev.Wait()
 	if !ok {
+		_ = s.taskPool.Stop()
 		return errors.New("wait event failed")
 	}
-	select {
-	case <-done:
-		defer ack()
+	defer ack()
+	defer func() {
+		if stopErr := s.taskPool.Stop(); err == nil {
+			err = stopErr
+		}
+	}()
+
+	sc := s.config.Load()
+	newEngine := transport2.Manager.GetServerEngine(sc.NetWork)
+	if newEngine == nil {
+		return fmt.Errorf("LRPC: unregistered server transport %q", sc.NetWork)
 	}
-	err = s.server.Stop()
-	if err != nil {
+	builder := newEngine(transport2.NetworkServerConfig{
+		Addrs:     sc.Address,
+		KeepAlive: sc.KeepAlive,
+	})
+	events := builder.EventDriveInter()
+	events.OnClose(s.onClose)
+	events.OnOpen(s.onOpen)
+	transport2.BindReader(events, sc.RegisterMPOnRead, s.onRead, s.onMessage)
+	engine := builder.Server()
+	s.pManager.setupAll(s)
+	if err := engine.Start(); err != nil {
 		return err
 	}
-	err = s.taskPool.Stop()
-	if err != nil {
-		return err
-	}
-	return nil
+	<-done
+	return engine.Stop()
 }
 
 func (s *Server) Stop() error {
