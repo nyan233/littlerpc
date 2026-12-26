@@ -75,6 +75,7 @@ Session 只用 `payload[0]` 查找流。这个参数固定为 8 字节、大端�
 
 - 0x45 至 0x4d 保留。握手元数据 `stream-version` 固定为 2，`stream-mode` 的低两位分别表示请求流和响应流。`stream-count` 和 `stream-bytes` 为接收窗口的十进制数，未使用的方向填 0。此分支早期的 v1 流协议与 v2 不兼容，流调用双方需一起更新。只支持普通 RPC 的旧服务端用 Return 拒绝 OPEN 时，客户端按 OPEN 的 `MsgId` 匹配这条普通响应，握手结束即移除匹配记录。
 - 原生 LRPC Mux 和 NoMux 均支持，使用 text Packer。可通过 `client.WithMuxWriter()` 或 `client.WithNoMuxWriter()` 设置默认封包，单次调用可用 `client.WithCallLRPCMuxWriter()` 或 `client.WithCallLRPCNoMuxWriter()` 覆盖。同一连接可以混用，服务端沿用对应 OPEN 的封包方式。
+- Mux 以完整的 1,400 字节以内的块为单位批量写入。未排队时每批最多 23 块，排队后每批最多 8 块。连接上的短消息和大消息分别按到达顺序排队，两边都有等待者时交替写。大消息每写完一批就重新排队。调试和完成回调仍逐块执行，NoMux 消息必须一次写完。调度只影响尚未提交给传输层的数据，见[多流混跑实测](../../benchmark/mux-fairness.md)。
 - 每个方向最多同时在途 16 条或 64 KiB。任一消费累计达到半窗口就归还额度。额度按完整的内层 DATA Message 计算，外层 Mux 分片不占用额度。DATA 上限 32 KiB，扣除 17 字节消息头、两个 4 字节参数长度和 8 字节流 ID，编码后业务参数最多 32,735 字节。更大的业务事件需要拆批。OPEN 和 END 最大 64 KiB，ACCEPT 和 RESET 最大 4 KiB。
 - 每连接最多 64 个流端点，进程最多 4096 个。服务端被取消的处理函数在实际退出后释放名额。握手等待最长 10 秒，连续等待额度最长 30 秒。安静的 Watch 不受额度超时影响。流错误码 1090 至 1093 分别对应 `ErrLimit`、`ErrStalled`、`ErrTooLarge`、`ErrProtocol`。
 - 每流独立窗口可隔离停止 Recv 的消费者。同连接仍共享网络、写缓冲和 CPU。高流量订阅可单独使用客户端，参考[实测结果](../../benchmark/stream.md)。
