@@ -6,7 +6,7 @@ replace github.com/nyan233/littlerpc => ../
 
 require (
 	github.com/nyan233/littlerpc v0.4.0
-	google.golang.org/protobuf v1.28.0
+	google.golang.org/protobuf v1.33.0
 )
 
 require (
