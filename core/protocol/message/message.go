@@ -192,6 +192,19 @@ func (m *Message) Payloads() container2.Slice[byte] {
 	return m.payloads
 }
 
+// HasPayloads checks both the count and the layout of an uncompressed message.
+// A single zero-byte Protobuf message is distinct from no payload at all.
+func (m *Message) HasPayloads(count int) bool {
+	if len(m.payloadLayout) != count {
+		return false
+	}
+	var size uint64
+	for _, n := range m.payloadLayout {
+		size += uint64(n)
+	}
+	return size == uint64(len(m.payloads))
+}
+
 func (m *Message) ReWritePayload(p []byte) {
 	m.payloads.Reset()
 	m.payloads.Append(p)
