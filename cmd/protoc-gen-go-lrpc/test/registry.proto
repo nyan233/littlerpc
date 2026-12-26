@@ -1,0 +1,69 @@
+syntax = "proto3";
+
+package registry.v1;
+
+option go_package = "pb/registry";
+
+import "google/protobuf/empty.proto";
+
+service Health {
+  rpc Check(google.protobuf.Empty) returns (google.protobuf.Empty);
+}
+
+service Registry {
+  // 获取指定前缀的一致快照。
+  rpc List(ListRequest) returns (Snapshot);
+
+  // 从指定版本之后读取，每次推送一批变更。
+  rpc Watch(WatchRequest) returns (stream ChangeBatch);
+
+  // 上传零到多批变更，成功时返回一次处理结果。
+  rpc Publish(stream ChangeBatch) returns (PublishResult);
+
+  // 客户端动态增删订阅，服务端按订阅推送变更。
+  rpc Subscribe(stream WatchCommand) returns (stream WatchReply);
+}
+
+message ListRequest {
+  string prefix = 1;
+}
+
+message Entry {
+  string key = 1;
+  bytes value = 2;
+}
+
+message Snapshot {
+  int64 revision = 1;
+  repeated Entry entries = 2;
+}
+
+message WatchRequest {
+  string prefix = 1;
+  int64 after_revision = 2; // 排他游标
+}
+
+message ChangeBatch {
+  int64 revision = 1;
+  repeated Entry upserts = 2;
+  repeated string deletes = 3;
+}
+
+message PublishResult {
+  uint64 applied_batches = 1;
+}
+
+message WatchCommand {
+  uint64 watch_id = 1;
+  oneof action {
+    WatchRequest create = 2;
+    CancelWatch cancel = 3;
+  }
+}
+
+message CancelWatch {}
+
+message WatchReply {
+  uint64 watch_id = 1;
+  ChangeBatch batch = 2;
+}
