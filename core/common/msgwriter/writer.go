@@ -11,10 +11,10 @@ import (
 
 const DefaultWriter = "lrpc-trait"
 
-// SupportsStream reports whether the writer accepts native NoMux messages.
+// SupportsStream reports whether the writer preserves native LRPC messages.
 func SupportsStream(w Writer) bool {
 	switch w.(type) {
-	case *lRPCNoMux, *lRPCTrait:
+	case *lRPCNoMux, *lRPCMux, *lRPCTrait:
 		return true
 	}
 	return false

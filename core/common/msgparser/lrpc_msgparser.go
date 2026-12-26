@@ -383,9 +383,9 @@ func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMe
 			h.deleteMuxAssemblyBuffer(key)
 			return err
 		}
-		if stream.IsFrame(header.GetMsgType()) {
+		if stream.IsFrame(header.GetMsgType()) && header.Length() > stream.MaxFrameSize(header.GetMsgType()) {
 			h.deleteMuxAssemblyBuffer(key)
-			return stream.ErrProtocol
+			return stream.ErrTooLarge
 		}
 		assembly.PayloadLength = header.Length()
 		if assembly.PayloadLength < message2.BaseLen {

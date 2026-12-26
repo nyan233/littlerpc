@@ -80,6 +80,11 @@ type unaryOnly struct{}
 func (unaryOnly) Request2(string, []client.CallOption, int, ...interface{}) error { return nil }
 
 func TestGeneratedRegistry(t *testing.T) {
+	t.Run("NoMux", func(t *testing.T) { testRegistry(t, client.WithNoMuxWriter()) })
+	t.Run("Mux", func(t *testing.T) { testRegistry(t, client.WithMuxWriter()) })
+}
+
+func testRegistry(t *testing.T, writer client.Option) {
 	_ = NewHealth(unaryOnly{})
 	var _ RegistryServer = UnImplRegistryServer{}
 	methods := RegistryServerDesc.ServiceMethods["Registry"]
@@ -124,7 +129,7 @@ func TestGeneratedRegistry(t *testing.T) {
 			t.Error(err)
 		}
 	}()
-	c, err := client.New(client.WithNsStorage(ns.NewFixedStorage([]string{addr})), client.WithCodec("protobuf"))
+	c, err := client.New(client.WithNsStorage(ns.NewFixedStorage([]string{addr})), client.WithCodec("protobuf"), writer)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -77,7 +77,11 @@ func (s *Server) parseMessageAndHandle(c transport.ConnAdapter, data []byte, pre
 	defer desc.Parser.FreeContainer(traitMsgs)
 	for _, traitMsg := range traitMsgs {
 		if stream.IsFrame(traitMsg.Message.GetMsgType()) {
-			desc.session.Handle(traitMsg.Message)
+			if traitMsg.Header == message.MagicNumber {
+				desc.session.Handle(traitMsg.Message)
+			} else {
+				desc.session.HandleWithWriter(traitMsg.Message, streamWriter{desc, traitMsg.Header})
+			}
 			continue
 		}
 		// init message option

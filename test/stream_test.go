@@ -340,7 +340,7 @@ func TestStreamAuthorizationAndModes(t *testing.T) {
 	if err := c.Post("Test.Watch", nil, ctx, watchRequest{}, &res); err == nil {
 		t.Fatal("unary invoked stream")
 	}
-	for _, opt := range []client.CallOption{client.WithCallLRPCMuxWriter(), client.WithCallJsonRpc2(), client.WithCallPacker("gzip")} {
+	for _, opt := range []client.CallOption{client.WithCallJsonRpc2(), client.WithCallPacker("gzip")} {
 		if err := c.OpenStream("Test.Watch", []client.CallOption{opt}, ctx, watchRequest{}, new(stream.Receiver[string])); err == nil {
 			t.Fatal("unsupported options accepted")
 		}
