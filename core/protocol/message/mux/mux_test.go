@@ -1,12 +1,51 @@
 package mux
 
 import (
+	"bytes"
+	"testing"
+
 	"github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 	"github.com/nyan233/littlerpc/core/utils/random"
 	"github.com/stretchr/testify/assert"
-	"testing"
 )
+
+func TestMarshalBlocksReusesBuffers(t *testing.T) {
+	const id = 871
+	base := Block{Flags: Enabled, StreamId: 17, MsgId: id}
+	scratch := make(container.Slice[byte], 0, 64<<10)
+	wire := make(container.Slice[byte], 0, 64<<10)
+	start := &scratch[:1][0]
+	for _, size := range []int{30000, 1, 30000, MaxPayloadSizeOnMux - 21, MaxPayloadSizeOnMux - 20} {
+		msg := message.New()
+		msg.SetMsgId(id)
+		msg.SetMsgType(message.Call)
+		msg.AppendPayloads(bytes.Repeat([]byte{'x'}, size))
+		var plain container.Slice[byte]
+		if err := message.Marshal(msg, &plain); err != nil {
+			t.Fatal(err)
+		}
+		var want container.Slice[byte]
+		var blocks int
+		for len(plain) > 0 {
+			n := len(plain)
+			if n > MaxPayloadSizeOnMux {
+				n = MaxPayloadSizeOnMux
+			}
+			base.SetPayloads(plain[:n])
+			Marshal(&base, &want)
+			blocks++
+			plain = plain[n:]
+		}
+		got, err := MarshalBlocks(msg, &scratch, &wire, base)
+		if err != nil || blocks != got || !bytes.Equal(want, wire) {
+			t.Fatalf("size %d: got %d blocks, want %d: %v", size, got, blocks, err)
+		}
+		if len(scratch) != 0 || cap(scratch) != 64<<10 || &scratch[:1][0] != start {
+			t.Fatalf("lost scratch buffer after %d bytes", size)
+		}
+	}
+}
 
 func GenProtocolMessage() *message.Message {
 	msg := message.New()

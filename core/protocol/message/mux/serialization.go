@@ -35,26 +35,40 @@ func Unmarshal(data container.Slice[byte], msg *Block) error {
 	return nil
 }
 
+// MarshalBlocks encodes consecutive blocks into muxBuf. Only the last block
+// may be short. The caller can reuse noMuxBuf as soon as this returns.
+func MarshalBlocks(msg *message2.Message, noMuxBuf, muxBuf *container.Slice[byte], base Block) (int, error) {
+	noMuxBuf.Reset()
+	muxBuf.Reset()
+	if err := message2.Marshal(msg, noMuxBuf); err != nil {
+		return 0, err
+	}
+	// Advance a local cursor. Slicing the pooled buffer itself would lose
+	// the consumed capacity on every subsequent reuse.
+	data := *noMuxBuf
+	noMuxBuf.Reset()
+	nBlock := (len(data) + MaxPayloadSizeOnMux - 1) / MaxPayloadSizeOnMux
+	if size := len(data) + nBlock*BlockBaseLen; muxBuf.Cap() < size {
+		*muxBuf = make(container.Slice[byte], 0, size)
+	}
+	for len(data) > 0 {
+		n := len(data)
+		if n > MaxPayloadSizeOnMux {
+			n = MaxPayloadSizeOnMux
+		}
+		base.SetPayloads(data[:n])
+		Marshal(&base, muxBuf)
+		data = data[n:]
+	}
+	return nBlock, nil
+}
+
 // MarshalIteratorFromMessage buf1在返回时可以回收, buf2需要迭代器完成工作时才可回收
 // base Block中需要有除Payloads&PayloadLength之外的所有信息
 func MarshalIteratorFromMessage(msg *message2.Message, noMuxBuf, muxBuf *container.Slice[byte], base Block) (*container.Iterator[[]byte], error) {
-	noMuxBuf.Reset()
-	muxBuf.Reset()
-	var nBlock int
-	if err := message2.Marshal(msg, noMuxBuf); err != nil {
+	nBlock, err := MarshalBlocks(msg, noMuxBuf, muxBuf, base)
+	if err != nil {
 		return nil, err
-	}
-	for noMuxBuf.Len() > 0 {
-		nBlock++
-		var copyLength int
-		if noMuxBuf.Len() > MaxPayloadSizeOnMux {
-			copyLength = MaxPayloadSizeOnMux
-		} else {
-			copyLength = noMuxBuf.Len()
-		}
-		base.SetPayloads((*noMuxBuf)[:copyLength])
-		*noMuxBuf = (*noMuxBuf)[copyLength:]
-		Marshal(&base, muxBuf)
 	}
 	iter := container.NewIterator[[]byte](nBlock, true, func(current int) []byte {
 		start := current * MaxBlockSize
