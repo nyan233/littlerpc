@@ -11,6 +11,15 @@ import (
 
 const DefaultWriter = "lrpc-trait"
 
+// SupportsStream reports whether the writer accepts native NoMux messages.
+func SupportsStream(w Writer) bool {
+	switch w.(type) {
+	case *lRPCNoMux, *lRPCTrait:
+		return true
+	}
+	return false
+}
+
 // Writer 写入器的实现必须是线程安全的
 // 写入器的抽象与解析器不一样, 解析器要处理multi data & half package
 // 写入器使用的Conn API都是同步的, 所以不用处理half package, 写入器的设计

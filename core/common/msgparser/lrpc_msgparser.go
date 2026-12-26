@@ -9,6 +9,7 @@ import (
 	"github.com/nyan233/littlerpc/core/container"
 	message2 "github.com/nyan233/littlerpc/core/protocol/message"
 	mux2 "github.com/nyan233/littlerpc/core/protocol/message/mux"
+	"github.com/nyan233/littlerpc/core/stream"
 )
 
 type muxAssemblyKey struct {
@@ -270,7 +271,15 @@ func (h *lRPCTrait) handleScanParse1(allMsg *container.Slice[ParserMessage]) (ne
 	h.endOffset += interval
 	h.clickInterval = 0
 	_, baseLen := h.handler.BaseLen()
-	h.clickInterval = h.handler.MessageLength(h.halfBuffer[h.startOffset:h.endOffset]) - baseLen
+	base := h.halfBuffer[h.startOffset:h.endOffset]
+	length := h.handler.MessageLength(base)
+	if length < baseLen {
+		return false, errors.New("invalid message length")
+	}
+	if base[0] == message2.MagicNumber && stream.IsFrame(base[1]) && uint32(length) > stream.MaxFrameSize(base[1]) {
+		return false, stream.ErrTooLarge
+	}
+	h.clickInterval = length - baseLen
 	h.state = _ScanMsgParse2
 	next = true
 	return
@@ -373,6 +382,10 @@ func (h *lRPCTrait) handleMuxBlock(data []byte, allMsg *container.Slice[ParserMe
 		if err := message2.UnmarshalFromMux(*assembly.RawBytes, &header); err != nil {
 			h.deleteMuxAssemblyBuffer(key)
 			return err
+		}
+		if stream.IsFrame(header.GetMsgType()) {
+			h.deleteMuxAssemblyBuffer(key)
+			return stream.ErrProtocol
 		}
 		assembly.PayloadLength = header.Length()
 		if assembly.PayloadLength < message2.BaseLen {
