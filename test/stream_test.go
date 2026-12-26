@@ -454,10 +454,17 @@ func TestStreamRepeatedCallsAndHooks(t *testing.T) {
 }
 
 func TestStreamOversizeAndRecovery(t *testing.T) {
-	c, _ := loopbackRPC(t, new(streamsFixture), nil)
+	t.Run("NoMux", func(t *testing.T) { testStreamSizeLimit(t, client.WithNoMuxWriter()) })
+	t.Run("Mux", func(t *testing.T) { testStreamSizeLimit(t, client.WithMuxWriter()) })
+}
+
+func testStreamSizeLimit(t *testing.T, writer client.Option) {
+	// 17 bytes of envelope, two argument lengths, the ID and JSON quotes.
+	const maxString = 32*1024 - 17 - 2*4 - 8 - 2
+	c, _ := loopbackRPC(t, new(streamsFixture), nil, writer)
 	ctx := testContext(t)
 	rx := new(stream.Receiver[string])
-	if err := c.OpenStream("Test.Watch", nil, ctx, watchRequest{Count: 1, Size: 32768}, rx); err != nil {
+	if err := c.OpenStream("Test.Watch", nil, ctx, watchRequest{Count: 1, Size: maxString + 1}, rx); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := rx.Recv(); !errors.Is(err, stream.ErrTooLarge) {
@@ -467,7 +474,18 @@ func TestStreamOversizeAndRecovery(t *testing.T) {
 	if err := c.OpenStream("Test.BidiEcho", nil, ctx, nil, ch); err != nil {
 		t.Fatal(err)
 	}
-	value := strings.Repeat("x", 32768)
+	// A full-size DATA consumes exactly half the window. Repeated echoes
+	// require both peers to return the credit, including the ID overhead.
+	value := strings.Repeat("x", maxString)
+	for i := 0; i < 3; i++ {
+		if err := ch.Send(&value); err != nil {
+			t.Fatal(err)
+		}
+		if v, err := ch.Recv(); err != nil || *v != value {
+			t.Fatal("full-size DATA", err)
+		}
+	}
+	value += "x"
 	if err := ch.Send(&value); !errors.Is(err, stream.ErrTooLarge) {
 		t.Fatal(err)
 	}
