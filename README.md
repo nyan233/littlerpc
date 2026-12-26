@@ -10,6 +10,11 @@ Clients and servers use TCP (`ddio_tcp`) by default. Processes on the same host 
 Use `Post` or `Request2` to call Go methods with typed arguments. Gateways and debugging tools can
 forward encoded arguments with `PostWithBytes` or `RawCall` without decoding and re-encoding them.
 
+[Streaming RPCs](./core/stream/README.md) support watches, uploads and bidirectional conversations
+on the same connection as unary calls. Use [protoc-gen-go-lrpc](./cmd/protoc-gen-go-lrpc) with
+standard Protobuf service declarations, or run the [Watch example](./example/watch) to try cursor
+recovery. See the [single-connection benchmarks](./benchmark/stream.md).
+
 [Quick start](#quick-start) · [Transports](#transports) · [Connection pooling](#connection-pooling) · [Gateway forwarding](#gateway-forwarding) · [RawCall](#multiple-arguments-and-results) · [Migration](#migration) · [Examples and tools](#examples-and-tools) · [Benchmark](#benchmark)
 
 ## Quick start

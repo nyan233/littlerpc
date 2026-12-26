@@ -1,5 +1,7 @@
 # RPC 框架对比测试
 
+[流式调用基准](./stream.md)涵盖 Watch、上传、双向 Echo，以及同一连接中普通 RPC 的 P99 和分配。
+
 [内置连接池压测](./pool.md) · [对比图](./comparison.svg) · [完整结果](./results.md) · [逐轮数据](./results.csv) · [优化前的逐轮数据](./before-optimization.csv) · [连接数对照](./connections.md)
 
 本次测试使用 [rpcx-benchmark 的固定版本](https://github.com/rpcxio/rpcx-benchmark/tree/121eb691f5bb4dbee1631ca966d0ed72926c34d2)

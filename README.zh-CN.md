@@ -10,6 +10,11 @@ LittleRpc 是一个基于 [ddio](https://github.com/nyan233/ddio) 的轻量级 G
 用 `Post` 或 `Request2` 调用 Go 方法。网关和调试工具可以用 `PostWithBytes` 或 `RawCall`
 直接转发已编码的参数，省去一次解码和重新编码。
 
+通过 [流式调用](./core/stream/README.md) 实现 Watch、连续上传和双向收发。
+普通 RPC 和多个流可以复用同一条连接。[Watch 示例](./example/watch)展示了如何用版本号恢复订阅。
+标准 Protobuf 服务可用 [protoc-gen-go-lrpc](./cmd/protoc-gen-go-lrpc) 生成代理和服务端接口。
+参见[单连接流式基准](./benchmark/stream.md)。
+
 [快速开始](#快速开始) · [传输配置](#传输配置) · [客户端连接池](#客户端连接池) · [网关透传](#网关透传) · [RawCall](#多参数字节透传) · [从旧版本迁移](#从旧版本迁移) · [示例与工具](#示例与工具) · [性能对比](#性能对比)
 
 ## 快速开始
