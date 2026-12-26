@@ -1,0 +1,49 @@
+name: Go vulnerability check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  govulncheck:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        goos: [linux, windows, darwin]
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          check-latest: true
+          cache-dependency-path: '**/go.sum'
+      - name: Install govulncheck
+        run: go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
+      - name: Check reachable vulnerabilities in every Go module
+        shell: bash
+        env:
+          GOOS: ${{ matrix.goos }}
+          GOARCH: amd64
+          CGO_ENABLED: '0'
+          GOWORK: 'off'
+          GOFLAGS: -mod=readonly
+        run: |
+          # A root ./... pattern skips modules with their own go.mod.
+          git ls-files -z -- 'go.mod' '*/go.mod' > "$RUNNER_TEMP/modules"
+          test -s "$RUNNER_TEMP/modules"
+          status=0
+          while IFS= read -r -d '' mod; do
+            echo "::group::$mod ($GOOS/$GOARCH)"
+            govulncheck -C "$(dirname "$mod")" -scan=symbol -test ./... || status=1
+            echo "::endgroup::"
+          done < "$RUNNER_TEMP/modules"
+          exit "$status"
