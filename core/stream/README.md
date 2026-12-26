@@ -51,22 +51,31 @@ func consume(ctx *rpcctx.Context, c *client.Client, after uint64) error {
 - 消费方应读完或调用 `Close()`。服务端长时间等待业务事件时也要监听 `ctx.Done()`。流式方法在独立 goroutine 中运行，不参与普通 RPC 的同步执行、参数池和 Hijack。
 - Go 服务可用 [pxtor](../../cmd/pxtor) 生成代理。示例命令为 `go run ./cmd/pxtor --dir=./example/watch --receive=main.Registry --out=registry_proxy.go`。
 
-## 连接与线协议 v1
+## 连接与线协议 v2
 
-每个客户端和服务端的连接对象分别持有一个 `Session`，并实现 `Transport` 的同步借用写入和接收消息归还。连接读回调先处理连接级错误哨兵，再用 `IsFrame` 按 msg_type 分流。Session 按 MsgId 路由，连接关闭时统一取消。读回调只校验、入队和唤醒，业务方法、等待额度与写控制帧在读回调之外执行。旧节点返回普通 Return 拒绝 OPEN 时，仅尚未接受的流会收到该错误。
+客户端的 `connSource` 和服务端的 `connSourceDesc` 各自托管一个 `stream.Session`，实现 `stream.Transport`，负责发送和归还消息。连接收到完整的 Message 后，先处理连接级错误，再用 `stream.IsFrame(msg_type)` 把流帧交给 Session。连接关闭时调用 `Session.Close`，唤醒等待中的收发。读回调只校验、入队和唤醒，业务方法、等待额度与写控制帧都在读回调外执行。
 
-| msg_type | 帧 | 内容 |
+| 标识 | 谁分配 | 作用范围 |
 | --- | --- | --- |
-| 0x40 | OPEN | 方法名、Codec、流模式、接收额度及业务头。Watch 带一个请求 |
-| 0x41 | ACCEPT | 回显模式及 Codec，给出反向接收额度 |
-| 0x42 | DATA | 一个业务载荷，允许编码长度为 0 |
-| 0x43 | WINDOW | 一个 8 字节载荷，依次是大端 uint32 的条数和字节增量 |
-| 0x44 | HALF_CLOSE | 客户端停止发送请求，保留反向响应 |
-| 0x4e | END | 服务端终态，只有成功的客户端流带一个返回载荷 |
-| 0x4f | RESET | 取消或协议错误，立即终止，无确认帧 |
+| `payload[0]` 中的 `StreamId` | 客户端 Session 从 1 递增 | 每条连接独立。一次流式调用从 OPEN 到 END 或 RESET，两个方向共用同一个值 |
+| Message 的 `MsgId` | 发送方连接对象 | 每条流消息重新分配，包括控制帧。客户端使用低 63 位，服务端设置最高位，并保留全 1 的连接错误哨兵 |
+| `mux.Block.StreamId` | Mux 封包层 | 仅用于底层分片与组装。一个 Message 的所有分片共用这个 Message 的 `MsgId` |
 
-- 0x45 至 0x4d 保留。元数据 `stream-version` 固定为 1，`stream-mode` 的低两位分别表示请求流和响应流。`stream-count` 和 `stream-bytes` 为接收窗口的十进制数，未使用的方向填 0。
-- v1 支持原生 LRPC NoMux 和 text Packer。每个方向最多同时在途 16 条或 64 KiB。任一消费累计达到半窗口就归还额度。DATA 整帧上限 32 KiB，扣掉封包后编码载荷最多 32,747 字节。更大的业务事件需要拆批。OPEN 和 END 最大 64 KiB，ACCEPT 和 RESET 最大 4 KiB。
+Session 只用 `payload[0]` 查找流。这个参数固定为 8 字节、大端序的 `uint64`，不经过业务 Codec。带参数的消息使用 `(StreamId, arg)`，`payload[1]` 可以是零字节，例如空 Protobuf 消息。无参数时只有 `(StreamId)`。收发插件和业务处理函数只看到业务参数。
+
+| msg_type | 帧 | `payload[1]` | 含义 |
+| --- | --- | --- | --- |
+| 0x40 | OPEN | 仅服务端流带请求 | 方法名、Codec、流模式、接收额度及业务头 |
+| 0x41 | ACCEPT | 无 | 回显模式及 Codec，给出反向接收额度 |
+| 0x42 | DATA | 编码后的业务消息 | 一次 Send 对应一条消息 |
+| 0x43 | WINDOW | 两个大端 uint32 | 依次归还条数和字节额度 |
+| 0x44 | HALF_CLOSE | 无 | 客户端停止发送请求，保留反向响应 |
+| 0x4e | END | 仅成功的客户端流带结果 | 服务端通过元数据返回终态 |
+| 0x4f | RESET | 无 | 取消或协议错误，立即终止，无确认帧 |
+
+- 0x45 至 0x4d 保留。握手元数据 `stream-version` 固定为 2，`stream-mode` 的低两位分别表示请求流和响应流。`stream-count` 和 `stream-bytes` 为接收窗口的十进制数，未使用的方向填 0。此分支早期的 v1 流协议与 v2 不兼容，流调用双方需一起更新。只支持普通 RPC 的旧服务端用 Return 拒绝 OPEN 时，客户端按 OPEN 的 `MsgId` 匹配这条普通响应，握手结束即移除匹配记录。
+- 原生 LRPC Mux 和 NoMux 均支持，使用 text Packer。可通过 `client.WithMuxWriter()` 或 `client.WithNoMuxWriter()` 设置默认封包，单次调用可用 `client.WithCallLRPCMuxWriter()` 或 `client.WithCallLRPCNoMuxWriter()` 覆盖。同一连接可以混用，服务端沿用对应 OPEN 的封包方式。
+- 每个方向最多同时在途 16 条或 64 KiB。任一消费累计达到半窗口就归还额度。额度按完整的内层 DATA Message 计算，外层 Mux 分片不占用额度。DATA 上限 32 KiB，扣除 17 字节消息头、两个 4 字节参数长度和 8 字节流 ID，编码后业务参数最多 32,735 字节。更大的业务事件需要拆批。OPEN 和 END 最大 64 KiB，ACCEPT 和 RESET 最大 4 KiB。
 - 每连接最多 64 个流端点，进程最多 4096 个。服务端被取消的处理函数在实际退出后释放名额。握手等待最长 10 秒，连续等待额度最长 30 秒。安静的 Watch 不受额度超时影响。流错误码 1090 至 1093 分别对应 `ErrLimit`、`ErrStalled`、`ErrTooLarge`、`ErrProtocol`。
 - 每流独立窗口可隔离停止 Recv 的消费者。同连接仍共享网络、写缓冲和 CPU。高流量订阅可单独使用客户端，参考[实测结果](../../benchmark/stream.md)。
 - 心跳默认关闭。原生连接使用 `client.WithKeepAlive(10*time.Second)` 每 5 秒发送一次 Ping，等不到匹配 Pong 时在超时检查中关闭该连接。服务端可用 `server.WithKeepAlive(true, 30*time.Second)`，应给心跳留足调度和网络余量。
