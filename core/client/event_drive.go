@@ -99,7 +99,7 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 				continue
 			}
 			// A pre-stream peer rejects OPEN with a normal Return.
-			desc.session.TryRejectOpen(pMsg.Message)
+			c.rejectLegacyOpen(desc, pMsg.Message)
 		case message.Pong:
 			desc.receivePong(pMsg.Message.GetMsgId())
 		default:

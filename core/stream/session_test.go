@@ -37,7 +37,12 @@ func (l *testLink) ReleaseMessage(m *message.Message) {
 func incomingFrame(typ byte, id uint64, payload ...string) *message.Message {
 	m := message.New()
 	m.SetMsgType(typ)
-	m.SetMsgId(id)
+	// Deliberately unrelated to the logical stream ID.
+	m.SetMsgId(9000 + id)
+	if IsFrame(typ) {
+		b := streamID(id)
+		m.AppendPayloads(b[:])
+	}
 	for _, p := range payload {
 		m.AppendPayloads([]byte(p))
 	}
@@ -69,7 +74,10 @@ func TestFrameOwnership(t *testing.T) {
 		if m.GetMsgType() != openFrame {
 			return nil
 		}
-		id := m.GetMsgId()
+		id, ok := readStreamID(m)
+		if !ok || id == m.GetMsgId() {
+			t.Fatal("missing independent stream ID")
+		}
 		s.Handle(acceptance(id, ServerStreaming))
 		for i := 0; i < maxCount; i++ {
 			s.Handle(incomingFrame(dataFrame, id, "7"))
@@ -81,7 +89,7 @@ func TestFrameOwnership(t *testing.T) {
 		return nil
 	}
 	rx := new(Receiver[int])
-	if err := s.Open(context.Background(), watchOpen(1), rx); err != nil {
+	if err := s.Open(context.Background(), watchOpen(73), rx); err != nil {
 		t.Fatal(err)
 	}
 	s.Close(io.EOF)
@@ -107,13 +115,14 @@ func TestRejectLegacyReply(t *testing.T) {
 	var s Session
 	l := new(testLink)
 	s.Init(l, nil)
+	rejected := make(chan error, 1)
 	l.write = func(m *message.Message) error {
-		ret := incomingFrame(message.Return, m.GetMsgId())
-		setStatus(ret, perror.LNewStdError(690, "unsupported"))
-		s.TryRejectOpen(ret)
+		rejected <- perror.LNewStdError(690, "unsupported")
 		return nil
 	}
-	err := s.Open(context.Background(), watchOpen(4), new(Receiver[int]))
+	spec := watchOpen(4)
+	spec.Rejected = rejected
+	err := s.Open(context.Background(), spec, new(Receiver[int]))
 	var status perror.LErrorDesc
 	if !errors.As(err, &status) || status.Code() != 690 || s.used != 0 || l.freed.Load() != 0 {
 		t.Fatal(err)
@@ -231,11 +240,11 @@ func TestSessionAdmissionAndCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	st := s.lookup(0)
-	st.accept(credit{2, 42})
+	st.accept(credit{2, dataHeader * 2})
 	s.Handle(incomingFrame(dataFrame, 0, "0"))
 	st.tx = credit{}
 	sent := make(chan error, 1)
-	go func() { sent <- st.reserve(21) }()
+	go func() { sent <- st.reserve(dataHeader) }()
 	s.Close(nil)
 	if err := <-sent; !errors.Is(err, ErrConnection) {
 		t.Fatal(err)

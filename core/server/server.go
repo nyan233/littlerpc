@@ -35,6 +35,7 @@ const (
 type connSourceDesc struct {
 	conn       transport2.ConnAdapter
 	session    stream.Session
+	sendSeq    atomic.Uint64
 	Parser     msgparser.Parser
 	Writer     msgwriter.Writer
 	remoteAddr net.Addr

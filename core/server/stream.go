@@ -16,7 +16,29 @@ import (
 var _ stream.Transport = (*connSourceDesc)(nil)
 
 func (d *connSourceDesc) WriteMessage(m *message.Message) error {
-	err := d.Writer.Write(msgwriter.Argument{Message: m, Conn: d.conn, Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler}, message.MagicNumber)
+	return d.writeMessage(m, message.MagicNumber)
+}
+
+// Use the framing selected by the inbound OPEN for replies on this call.
+type streamWriter struct {
+	conn   *connSourceDesc
+	header byte
+}
+
+func (w streamWriter) WriteMessage(m *message.Message) error {
+	return w.conn.writeMessage(m, w.header)
+}
+
+func (d *connSourceDesc) writeMessage(m *message.Message, header byte) error {
+	// Ordinary Returns echo client IDs. Independent server messages have
+	// their own sequence. All ones remains the connection error sentinel.
+	const serverBit = uint64(1 << 63)
+	id := d.sendSeq.Add(1) | serverBit
+	if id == ^uint64(0) {
+		id = d.sendSeq.Add(1) | serverBit
+	}
+	m.SetMsgId(id)
+	err := d.Writer.Write(msgwriter.Argument{Message: m, Conn: d.conn, Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler}, header)
 	if err != nil && err.Code() == perror.ConnectionErr {
 		_ = d.conn.Close()
 	}
@@ -33,7 +55,7 @@ type streamAcceptor struct {
 // Existing authorization plugins see a logical Call, before ACCEPT is sent.
 func (a streamAcceptor) Accept(in *stream.Incoming) error {
 	s, d := a.server, a.desc
-	opt := newConnDesc(s, msgparser.ParserMessage{Header: message.MagicNumber, Message: in.Request}, d.conn, d)
+	opt := newConnDesc(s, msgparser.ParserMessage{Message: in.Request}, d.conn, d)
 	if opt.PCtx != nil {
 		in.Reply = streamReply{opt}
 	}

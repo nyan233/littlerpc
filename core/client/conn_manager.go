@@ -10,6 +10,7 @@ import (
 	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgparser"
+	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
@@ -142,6 +143,7 @@ func (c *Client) dialSlot(ctx *rpcctx.Context, node ns.Node, pool *nodeConns, sl
 			d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed during dial")
 		} else {
 			cs.node, cs.pool, cs.slot = node, pool, slot
+			cs.writer = c.cfg.Writer
 			if c.cfg.KeepAlive {
 				cs.startKeepAlive(c.cfg)
 			}
@@ -250,10 +252,13 @@ type connSource struct {
 	slot *connSlot
 	// 负责消息的解析
 	parser  msgparser.Parser
+	writer  msgwriter.Writer
 	session stream.Session
 	mu      sync.Mutex
 	// 用于事件循环读取完毕的通知
 	notifySet map[uint64]chan Complete
+	// Only old servers answer an OPEN with an ordinary Return.
+	openRejections map[uint64]chan error
 	// Protected by mu. The idle period starts when the last caller leaves.
 	idleDeadline time.Time
 	idleTimer    *time.Timer
@@ -275,11 +280,14 @@ func newConnSource(msgFactory msgparser.Factory, conn transport.ConnAdapter, nod
 }
 
 func (lc *connSource) GetMsgId() uint64 {
-	id := atomic.AddUint64(&lc.initSeq, 1)
-	if id == ^uint64(0) {
-		id = atomic.AddUint64(&lc.initSeq, 1)
+	// Locally initiated messages use the low half of the connection's ID
+	// space. The high half is reserved for server-initiated messages.
+	const mask = uint64(1<<63 - 1)
+	for {
+		if id := atomic.AddUint64(&lc.initSeq, 1) & mask; id != 0 {
+			return id
+		}
 	}
-	return id
 }
 
 func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uint64]chan Complete {

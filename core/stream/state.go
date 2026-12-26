@@ -18,6 +18,7 @@ import (
 // need that lock to return credit in the other direction.
 type state struct {
 	session *Session
+	writer  Writer
 	id      uint64
 	mode    Mode
 	codec   codec.Codec
@@ -43,7 +44,7 @@ type state struct {
 
 func (s *Session) makeState(id uint64, mode Mode, c codec.Codec) *state {
 	st := &state{
-		session: s, id: id, mode: mode, codec: c,
+		session: s, writer: s.link, id: id, mode: mode, codec: c,
 		ready: make(chan struct{}), done: make(chan struct{}), wake: make(chan struct{}, 1),
 	}
 	receive := mode&ServerStreaming != 0
@@ -114,7 +115,7 @@ func (st *state) abort(err error) {
 		go func() {
 			st.writeMu.Lock()
 			defer st.writeMu.Unlock()
-			st.session.reply(st.id, resetFrame, err)
+			reply(st.writer, st.id, resetFrame, err)
 		}()
 	}
 }
@@ -136,7 +137,7 @@ func (st *state) write(m *message.Message) error {
 		return err
 	}
 	st.mu.Unlock()
-	if err := st.session.link.WriteMessage(m); err != nil {
+	if err := st.writer.WriteMessage(m); err != nil {
 		err = connError(err)
 		st.finish(err, nil, true)
 		return err
@@ -271,7 +272,7 @@ func (st *state) recv(dst any) error {
 		return st.terminal()
 	}
 	n := m.Length()
-	err := st.codec.Unmarshal(m.Payloads(), dst)
+	err := st.codec.Unmarshal(argument(m), dst)
 	st.session.link.ReleaseMessage(m)
 	if err != nil {
 		st.abort(err)

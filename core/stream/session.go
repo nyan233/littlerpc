@@ -15,10 +15,16 @@ import (
 	"github.com/nyan233/littlerpc/core/protocol/message"
 )
 
-// Transport is implemented by a single connection. WriteMessage borrows the
-// message until return. ReleaseMessage recycles an inbound parser message.
-type Transport interface {
+// Writer submits a complete message on a connection. The connection assigns
+// the message ID and owns all transport framing. The message is borrowed.
+type Writer interface {
 	WriteMessage(*message.Message) error
+}
+
+// Transport is implemented by a single connection. ReleaseMessage recycles
+// an inbound parser message, including messages received after cancellation.
+type Transport interface {
+	Writer
 	ReleaseMessage(*message.Message)
 }
 
@@ -37,6 +43,8 @@ type OpenSpec struct {
 	Request  *message.Message
 	Codec    codec.Codec
 	Observer Observer
+	Writer   Writer       // optional per-call transport binding
+	Rejected <-chan error // optional rejection from a pre-stream peer
 }
 
 const (
@@ -53,6 +61,7 @@ var active atomic.Int64
 type Session struct {
 	link     Transport
 	acceptor Acceptor
+	nextID   atomic.Uint64
 	mu       sync.Mutex
 	streams  map[uint64]*state
 	closed   error
@@ -75,7 +84,7 @@ func (s *Session) register(st *state) error {
 	if s.closed != nil {
 		return s.closed
 	}
-	if st.id == math.MaxUint64 || s.streams[st.id] != nil {
+	if s.streams[st.id] != nil {
 		return ErrProtocol
 	}
 	if s.used >= maxPerConn {
@@ -134,7 +143,8 @@ func (s *Session) Close(cause error) {
 	}
 }
 
-// Open registers the ID before sending. The caller retains the OPEN message.
+// Open allocates an ID scoped to this session before sending. The caller
+// retains its logical request, including its original business arguments.
 func (s *Session) Open(ctx context.Context, spec OpenSpec, dst Endpoint) error {
 	if err := ctx.Err(); err != nil {
 		return err
@@ -159,7 +169,10 @@ func (s *Session) Open(ctx context.Context, spec OpenSpec, dst Endpoint) error {
 	if len(m.GetServiceName()) > math.MaxUint8 || m.MetaData.Len() > math.MaxUint8-4 {
 		return ErrTooLarge
 	}
-	st := s.makeState(m.GetMsgId(), mode, spec.Codec)
+	st := s.makeState(s.nextID.Add(1), mode, spec.Codec)
+	if spec.Writer != nil {
+		st.writer = spec.Writer
+	}
 	if err := s.register(st); err != nil {
 		return err
 	}
@@ -168,6 +181,8 @@ func (s *Session) Open(ctx context.Context, spec OpenSpec, dst Endpoint) error {
 		return ErrEndpoint
 	}
 	m.SetMsgType(openFrame)
+	id := streamID(st.id)
+	m.PrependPayload(id[:])
 	m.MetaData.Delete(message.ContextId)
 	advertise(m, mode, st.queue != nil)
 	var err error
@@ -176,6 +191,7 @@ func (s *Session) Open(ctx context.Context, spec OpenSpec, dst Endpoint) error {
 	} else {
 		err = st.write(m)
 	}
+	m.DropFirstPayload()
 	m.SetMsgType(message.Call)
 	if spec.Observer != nil {
 		if e := spec.Observer.Sent(err); e != nil && err == nil {
@@ -195,6 +211,12 @@ func (s *Session) Open(ctx context.Context, spec OpenSpec, dst Endpoint) error {
 		if !st.accepted {
 			return st.err
 		}
+	case err := <-spec.Rejected:
+		if err == nil {
+			err = ErrProtocol
+		}
+		st.finish(err, nil, true)
+		return err
 	case <-ctx.Done():
 		st.close()
 		return ctx.Err()
@@ -220,33 +242,26 @@ func (st *state) monitor(ctx context.Context, observer Observer) {
 	}
 }
 
-// TryRejectOpen handles an old server's ordinary Return for an unknown OPEN.
-// The caller still owns m. An established stream never consumes a unary reply.
-func (s *Session) TryRejectOpen(m *message.Message) {
-	st := s.lookup(m.GetMsgId())
-	if st == nil {
-		return
-	}
-	st.mu.Lock()
-	opening := !st.accepted && !st.finished
-	st.mu.Unlock()
-	if opening {
-		err := status(m)
-		if err == nil {
-			err = ErrProtocol
-		}
-		st.finish(err, nil, true)
-	}
-}
-
 // Handle takes ownership of m, even for a late or malformed frame. No handler,
 // network write or credit wait runs on the connection's read reactor.
 func (s *Session) Handle(m *message.Message) {
-	if m.GetMsgType() == openFrame && s.acceptor != nil {
-		s.incoming(m)
+	s.HandleWithWriter(m, s.link)
+}
+
+// HandleWithWriter binds an incoming OPEN to the connection's reply writer.
+// Subsequent messages are routed exclusively by the first argument.
+func (s *Session) HandleWithWriter(m *message.Message, writer Writer) {
+	id, ok := readStreamID(m)
+	if !ok {
+		// No trustworthy destination to reset. Never guess from a message ID.
+		s.link.ReleaseMessage(m)
 		return
 	}
-	st := s.lookup(m.GetMsgId())
+	if m.GetMsgType() == openFrame && s.acceptor != nil {
+		s.incoming(m, id, writer)
+		return
+	}
+	st := s.lookup(id)
 	if st != nil {
 		ok, retained := st.handle(m)
 		if !ok {
@@ -268,17 +283,17 @@ func (st *state) handle(m *message.Message) (ok, retained bool) {
 	switch typ {
 	case acceptFrame:
 		mode, tx, err := handshake(m)
-		return client && err == nil && mode == st.mode && m.HasPayloads(0) && m.MetaData.Load(message.CodecScheme) == st.codec.Scheme() && st.accept(tx), false
+		return client && err == nil && mode == st.mode && m.HasPayloads(1) && m.MetaData.Load(message.CodecScheme) == st.codec.Scheme() && st.accept(tx), false
 	case dataFrame:
-		if m.MetaData.Len() == 0 && m.HasPayloads(1) && st.enqueue(m) {
+		if m.MetaData.Len() == 0 && m.HasPayloads(2) && st.enqueue(m) {
 			return true, true
 		}
 	case windowFrame:
-		return m.MetaData.Len() == 0 && m.HasPayloads(1) && len(m.Payloads()) == 8 && st.update(m.Payloads()), false
+		return m.MetaData.Len() == 0 && m.HasPayloads(2) && len(argument(m)) == 8 && st.update(argument(m)), false
 	case halfCloseFrame:
-		return !client && m.MetaData.Len() == 0 && m.HasPayloads(0) && st.receiveHalfClose(), false
+		return !client && m.MetaData.Len() == 0 && m.HasPayloads(1) && st.receiveHalfClose(), false
 	case resetFrame:
-		if !m.HasPayloads(0) {
+		if !m.HasPayloads(1) {
 			return false, false
 		}
 		err := status(m)
@@ -293,7 +308,7 @@ func (st *state) handle(m *message.Message) (ok, retained bool) {
 		}
 		err := status(m)
 		var result []byte
-		n := 0
+		n := 1
 		if err == nil {
 			select {
 			case <-st.ready:
@@ -301,12 +316,14 @@ func (st *state) handle(m *message.Message) (ok, retained bool) {
 				return false, false
 			}
 			if st.mode == ClientStreaming {
-				n = 1
-				result = append([]byte(nil), m.Payloads()...)
+				n = 2
 			}
 		}
 		if !m.HasPayloads(n) {
 			return false, false
+		}
+		if n == 2 {
+			result = append([]byte(nil), argument(m)...)
 		}
 		st.finish(err, result, false)
 		return true, false
@@ -314,11 +331,11 @@ func (st *state) handle(m *message.Message) (ok, retained bool) {
 	return false, false
 }
 
-func (s *Session) reply(id uint64, typ byte, err error) {
+func reply(writer Writer, id uint64, typ byte, err error) {
 	m := frame(typ, id)
 	defer sharedpool.PutMessage(m)
 	setStatus(m, err)
-	_ = s.link.WriteMessage(m)
+	_ = writer.WriteMessage(m)
 }
 
 // Incoming is valid only for the duration of Acceptor.Accept. Request is a
@@ -341,17 +358,16 @@ type ReplyObserver interface {
 	Release()
 }
 
-func (s *Session) incoming(m *message.Message) {
+func (s *Session) incoming(m *message.Message, id uint64, writer Writer) {
 	mode, tx, err := handshake(m)
-	id := m.GetMsgId()
 	scheme := m.MetaData.Load(message.CodecScheme)
 	if scheme == "" {
 		scheme = message.DefaultCodec
 	}
 	c := codec.Get(scheme)
-	n := 0
+	n := 1
 	if mode == ServerStreaming {
-		n = 1
+		n = 2
 	}
 	if err == nil && (m.Length() > maxBytes || m.GetServiceName() == "" || !m.HasPayloads(n) || c == nil || !nativePacker(m)) {
 		err = ErrProtocol
@@ -359,6 +375,7 @@ func (s *Session) incoming(m *message.Message) {
 	if err == nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		st := s.makeState(id, mode, c)
+		st.writer = writer
 		st.cancel = cancel
 		if err = s.register(st); err == nil {
 			in := &Incoming{Mode: mode, Context: ctx, Request: m, st: st, tx: tx}
@@ -380,7 +397,7 @@ func (s *Session) incoming(m *message.Message) {
 		}
 		go func() {
 			defer s.replies.Add(-1)
-			s.reply(id, endFrame, err)
+			reply(writer, id, endFrame, err)
 		}()
 	}
 }
@@ -423,6 +440,8 @@ func (in *Incoming) run() {
 		return
 	}
 	req := in.Request
+	// Authorization, decoding and handler arguments see a logical Call.
+	req.DropFirstPayload()
 	req.SetMsgType(message.Call)
 	for _, key := range []string{versionKey, modeKey, countKey, bytesKey, message.ContextId} {
 		req.MetaData.Delete(key)
@@ -432,7 +451,8 @@ func (in *Incoming) run() {
 	if in.Context.Err() != nil {
 		return
 	}
-	m := frame(endFrame, st.id)
+	m := sharedpool.GetMessage()
+	m.SetMsgType(endFrame)
 	defer sharedpool.PutMessage(m)
 	if err == nil {
 		select {
@@ -457,15 +477,25 @@ func (in *Incoming) run() {
 		m.SetMsgType(message.Return)
 		if e := in.Reply.BeforeReply(m); e != nil {
 			m.Reset()
-			m.SetMsgId(st.id)
 			m.SetMsgType(endFrame)
 			err = e
 			setStatus(m, err)
 		}
 		m.SetMsgType(endFrame)
 	}
+	id := streamID(st.id)
+	m.PrependPayload(id[:])
+	if m.Length() > maxBytes || m.MetaData.Len() > math.MaxUint8 {
+		// A reply plugin may have added metadata after the result was encoded.
+		m.Reset()
+		m.SetMsgType(endFrame)
+		m.AppendPayloads(id[:])
+		err = ErrTooLarge
+		setStatus(m, err)
+	}
 	writeErr := st.write(m)
 	if in.Reply != nil {
+		m.DropFirstPayload()
 		m.SetMsgType(message.Return)
 		in.Reply.AfterReply(m, writeErr)
 	}

@@ -188,6 +188,37 @@ func (m *Message) AppendPayloads(p []byte) {
 	m.payloadLayout = append(m.payloadLayout, uint32(len(p)))
 }
 
+// FirstPayload returns the first argument without trusting the wire length.
+// Use HasPayloads to distinguish a missing argument from an empty one.
+func (m *Message) FirstPayload() []byte {
+	if len(m.payloadLayout) == 0 || uint64(m.payloadLayout[0]) > uint64(len(m.payloads)) {
+		return nil
+	}
+	return m.payloads[:m.payloadLayout[0]:m.payloadLayout[0]]
+}
+
+// PrependPayload inserts a separate argument before the encoded arguments.
+func (m *Message) PrependPayload(p []byte) {
+	m.length = 0
+	m.payloads = append(m.payloads, p...)
+	copy(m.payloads[len(p):], m.payloads)
+	copy(m.payloads, p)
+	m.payloadLayout = append(m.payloadLayout, 0)
+	copy(m.payloadLayout[1:], m.payloadLayout)
+	m.payloadLayout[0] = uint32(len(p))
+}
+
+// DropFirstPayload keeps the original backing buffers available for reuse.
+func (m *Message) DropFirstPayload() bool {
+	if len(m.payloadLayout) == 0 || uint64(m.payloadLayout[0]) > uint64(len(m.payloads)) {
+		return false
+	}
+	m.length = 0
+	m.payloads = m.payloads[:copy(m.payloads, m.payloads[m.payloadLayout[0]:])]
+	m.payloadLayout = m.payloadLayout[:copy(m.payloadLayout, m.payloadLayout[1:])]
+	return true
+}
+
 func (m *Message) Payloads() container2.Slice[byte] {
 	return m.payloads
 }

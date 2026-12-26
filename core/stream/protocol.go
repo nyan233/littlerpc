@@ -4,6 +4,7 @@ package stream
 
 import (
 	"context"
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"strconv"
@@ -42,9 +43,14 @@ const (
 	countKey   = "stream-count"
 	bytesKey   = "stream-bytes"
 
-	maxCount   = 16
-	maxBytes   = 64 << 10
-	dataHeader = 21
+	version      = "2"
+	maxCount     = 16
+	maxBytes     = 64 << 10
+	streamIDSize = 8
+	// The inner LRPC message has a 17-byte envelope and a uint32 length
+	// for each argument. Outer transport framing never consumes credit.
+	controlSize = message.BaseLen + 3 + 4 + streamIDSize
+	dataHeader  = controlSize + 4
 )
 
 var (
@@ -68,18 +74,40 @@ func MaxFrameSize(typ uint8) uint32 {
 	case dataFrame:
 		return maxBytes / 2
 	case windowFrame:
-		return 29
+		return dataHeader + 8
 	case halfCloseFrame:
-		return 17
+		return controlSize
 	default:
 		return 4096
 	}
 }
 
+// Every frame has a stream ID at payload[0]. A present payload[1] can
+// legitimately have zero bytes, e.g. a default protobuf message.
+func streamID(id uint64) [streamIDSize]byte {
+	var b [streamIDSize]byte
+	binary.BigEndian.PutUint64(b[:], id)
+	return b
+}
+
+func readStreamID(m *message.Message) (uint64, bool) {
+	raw := m.FirstPayload()
+	if len(raw) != streamIDSize {
+		return 0, false
+	}
+	return binary.BigEndian.Uint64(raw), true
+}
+
+// Called only after validating the ID length and the two-argument layout.
+func argument(m *message.Message) []byte {
+	return m.Payloads()[streamIDSize:]
+}
+
 func frame(typ byte, id uint64) *message.Message {
 	m := sharedpool.GetMessage()
 	m.SetMsgType(typ)
-	m.SetMsgId(id)
+	b := streamID(id)
+	m.AppendPayloads(b[:])
 	return m
 }
 
@@ -91,7 +119,7 @@ func nativePacker(m *message.Message) bool {
 }
 
 func advertise(m *message.Message, mode Mode, receiving bool) {
-	m.MetaData.Store(versionKey, "1")
+	m.MetaData.Store(versionKey, version)
 	m.MetaData.Store(modeKey, strconv.Itoa(int(mode)))
 	if receiving {
 		m.MetaData.Store(countKey, strconv.Itoa(maxCount))
@@ -112,7 +140,7 @@ func handshake(m *message.Message) (Mode, credit, error) {
 	mode, e1 := strconv.ParseUint(md.Load(modeKey), 10, 8)
 	count, e2 := strconv.ParseUint(md.Load(countKey), 10, 32)
 	size, e3 := strconv.ParseUint(md.Load(bytesKey), 10, 32)
-	if e1 != nil || e2 != nil || e3 != nil || md.Load(versionKey) != "1" || mode < 1 || mode > 3 {
+	if e1 != nil || e2 != nil || e3 != nil || md.Load(versionKey) != version || mode < 1 || mode > 3 {
 		return 0, credit{}, ErrProtocol
 	}
 	sending := Mode(mode)&ServerStreaming != 0

@@ -18,13 +18,32 @@ import (
 var _ stream.Transport = (*connSource)(nil)
 
 func (cs *connSource) WriteMessage(m *message.Message) error {
-	err := msgwriter.NewLRPCNoMux().Write(msgwriter.Argument{
+	return cs.writeMessage(m, cs.writer)
+}
+
+// Only OPEN and Ping already have an ID reserved by the caller. Every other
+// outgoing message uses the same allocator as ordinary calls.
+func (cs *connSource) writeMessage(m *message.Message, w msgwriter.Writer) error {
+	if m.GetMsgId() == 0 {
+		m.SetMsgId(cs.GetMsgId())
+	}
+	err := w.Write(msgwriter.Argument{
 		Message: m, Conn: cs, Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler,
 	}, message.MagicNumber)
 	if err != nil && err.Code() == perror.ConnectionErr {
 		_ = cs.Close()
 	}
 	return err
+}
+
+// A per-call writer override is immutable for the lifetime of the stream.
+type streamWriter struct {
+	conn   *connSource
+	writer msgwriter.Writer
+}
+
+func (w streamWriter) WriteMessage(m *message.Message) error {
+	return w.conn.writeMessage(m, w.writer)
 }
 
 func (cs *connSource) ReleaseMessage(m *message.Message) { cs.parser.FreeMessage(m) }
@@ -65,7 +84,7 @@ func (sc *streamCall) open(ctx *rpcctx.Context, req any, dst stream.Endpoint) er
 		return stream.ErrConnection
 	}
 	if r.cfg.Packer.Scheme() != message.DefaultPacker || !msgwriter.SupportsStream(r.cfg.Writer) {
-		return fmt.Errorf("stream requires the native NoMux writer and text packer")
+		return fmt.Errorf("stream requires a native LRPC writer and text packer")
 	}
 	pm := r.client.pluginManager
 	if err := pm.Request4C(r.pluginCtx, req, r.request); err != nil {
@@ -86,7 +105,37 @@ func (sc *streamCall) open(ctx *rpcctx.Context, req any, dst stream.Endpoint) er
 	if err := pm.Send4C(r.pluginCtx, r.request, nil); err != nil {
 		return err
 	}
-	return r.conn.session.Open(ctx.OriginCtx, stream.OpenSpec{Request: r.request, Codec: r.cfg.Codec, Observer: sc}, dst)
+	cs := r.conn
+	spec := stream.OpenSpec{Request: r.request, Codec: r.cfg.Codec, Observer: sc}
+	if r.cfg.Writer != cs.writer {
+		spec.Writer = streamWriter{conn: cs, writer: r.cfg.Writer}
+	}
+	// Keep legacy Return correlation at the RPC boundary. A stream-aware
+	// peer routes every reply by its payload, including ACCEPT and END.
+	rejected := make(chan error, 1)
+	cs.mu.Lock()
+	if cs.openRejections == nil {
+		cs.openRejections = make(map[uint64]chan error)
+	}
+	cs.openRejections[sc.id] = rejected
+	cs.mu.Unlock()
+	defer func() {
+		cs.mu.Lock()
+		delete(cs.openRejections, sc.id)
+		cs.mu.Unlock()
+	}()
+	spec.Rejected = rejected
+	return cs.session.Open(ctx.OriginCtx, spec, dst)
+}
+
+func (c *Client) rejectLegacyOpen(cs *connSource, m *message.Message) {
+	cs.mu.Lock()
+	ch := cs.openRejections[m.GetMsgId()]
+	delete(cs.openRejections, m.GetMsgId())
+	cs.mu.Unlock()
+	if ch != nil {
+		ch <- c.handleReturnError(m)
+	}
 }
 
 func (sc *streamCall) desc(err error) perror.LErrorDesc {
