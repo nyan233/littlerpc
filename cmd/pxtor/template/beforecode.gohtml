@@ -19,6 +19,7 @@ var (
 
 type caller{{.GenId}} interface {
     Request2(service string, opts []client.CallOption, reqCount int, args ...interface{}) error
+    {{if .Streaming}}OpenStream(service string, opts []client.CallOption, ctx *rpcctx.Context, req interface{}, dst stream.Endpoint) error{{end}}
 }
 
 type {{.InterfaceName}} interface {

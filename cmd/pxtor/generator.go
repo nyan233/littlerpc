@@ -78,19 +78,11 @@ func genCode() {
 	}
 	usageImportNameAndPath := make(map[string]string)
 	ignoreSetup := ignoreSetup(pkgDir.Files, *receiver)
-	for k, v := range pkgDir.Files {
-		rawFile, err := os.Open(k)
-		if err != nil {
-			panic(interface{}(err))
-		}
-		tmp := getAllFunc(v, rawFile, usageImportNameAndPath, *sourceName, genFn, func(recvT string) bool {
-			if recvT == recvName {
-				return true
-			}
-			return false
+	for _, file := range pkgDir.Files {
+		methods := getAllFunc(file, usageImportNameAndPath, *sourceName, genFn, func(recvT string) bool {
+			return recvT == recvName
 		}, ignoreSetup)
-		_ = rawFile.Close()
-		funcStrs = append(funcStrs, tmp...)
+		funcStrs = append(funcStrs, methods...)
 	}
 	fileBuffer.WriteString(createBeforeCode(pkgName, recvName, *sourceName, funcStrs, usageImportNameAndPath))
 	for _, v := range funcStrs {
@@ -109,7 +101,7 @@ func genCode() {
 	}
 }
 
-func getAllFunc(file *ast.File, rawFile *os.File, usageImportNameAndPath map[string]string, sourceName string,
+func getAllFunc(file *ast.File, usageImportNameAndPath map[string]string, sourceName string,
 	genFunc GenMethod, filter func(recvT string) bool, ignoreSetup bool) []string {
 	funcStrs := make([]string, 0)
 	importNamePathMapping := buildImportNameAndPath(file.Imports)
@@ -118,7 +110,7 @@ func getAllFunc(file *ast.File, rawFile *os.File, usageImportNameAndPath map[str
 		if !ok {
 			continue
 		}
-		if funcDecl.Recv == nil {
+		if funcDecl.Recv == nil || !funcDecl.Name.IsExported() {
 			continue
 		}
 		var receiver *ast.Ident
@@ -148,38 +140,13 @@ func getAllFunc(file *ast.File, rawFile *os.File, usageImportNameAndPath map[str
 		if funName == "Setup" && ignoreSetup {
 			continue
 		}
-		inputList := make([]Argument, 0, 4)
-		outputList := make([]Argument, 0, 4)
-		// 处理参数的序列化
-		for _, pv := range funcDecl.Type.Params.List {
-			for _, pvName := range pv.Names {
-				arg := Argument{
-					Name: pvName.Name,
-					Type: handleAstType(pv.Type, rawFile),
-				}
-				inputList = append(inputList, arg)
-				// usage import ?
-				if !strings.Contains(arg.Type, ".") {
-					continue
-				}
-				typeName := strings.Trim(arg.Type, "*")
-				importName := strings.SplitN(typeName, ".", 2)[0]
-				usageImportNameAndPath[importName] = importNamePathMapping[importName]
-			}
-		}
-		// 找出所有的返回值类型
-		for _, rv := range funcDecl.Type.Results.List {
-			res := Argument{
-				Type: handleAstType(rv.Type, rawFile),
-			}
-			outputList = append(outputList, res)
-			// usage import ?
-			if !strings.Contains(res.Type, ".") {
+		inputList := methodArgs(funcDecl.Type.Params, importNamePathMapping, usageImportNameAndPath)
+		outputList := methodArgs(funcDecl.Type.Results, importNamePathMapping, usageImportNameAndPath)
+		if usageImportNameAndPath["stream"] == "github.com/nyan233/littlerpc/core/stream" {
+			if code := streamMethod(recvName, funName, sourceName+"."+funName, inputList, outputList); code != "" {
+				funcStrs = append(funcStrs, code)
 				continue
 			}
-			typeName := strings.Trim(res.Type, "*")
-			importName := strings.SplitN(typeName, ".", 2)[0]
-			usageImportNameAndPath[importName] = importNamePathMapping[importName]
 		}
 		after, err := genFunc(Argument{
 			Name: "p",
@@ -332,6 +299,7 @@ type ImportDesc struct {
 }
 
 type BeforeCodeDesc struct {
+	Streaming     bool
 	PackageName   string
 	GeneratorName string
 	CreateTime    time.Time
@@ -364,9 +332,6 @@ func createBeforeCode(pkgName, recvName, source string, allFunc []string, usageI
 			{
 				Path: "github.com/nyan233/littlerpc/core/client",
 			},
-			{
-				Path: "github.com/nyan233/littlerpc/core/common/context",
-			},
 		},
 		InterfaceName: interfaceName,
 		SourceName:    source,
@@ -385,6 +350,9 @@ func createBeforeCode(pkgName, recvName, source string, allFunc []string, usageI
 		desc.GenId = getId()
 	}
 	for _, v := range allFunc {
+		if strings.Contains(v, ".OpenStream(") {
+			desc.Streaming = true
+		}
 		// func (x receiver) Say(i int) error {...
 		methodMeta := strings.SplitN(v, ")", 2)[1]
 		methodMeta = strings.SplitN(methodMeta, "{", 2)[0]

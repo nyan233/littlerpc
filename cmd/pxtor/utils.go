@@ -4,68 +4,53 @@ import (
 	"errors"
 	"fmt"
 	"go/ast"
-	"os"
+	"go/format"
 	"strings"
 )
 
-func handleAstType(expr ast.Expr, file *os.File) string {
-	switch expr.(type) {
-	case *ast.MapType:
-		typ := expr.(*ast.MapType)
-		pos := fileSet.Position(typ.Pos())
-		buf := []byte{0}
-		_, err := file.ReadAt(buf, int64(pos.Offset))
-		if err != nil {
-			panic(interface{}(err))
-		}
-		if buf[0] == '*' {
-			return "*map[" + handleAstType(typ.Key, file) + "]" + handleAstType(typ.Value, file)
-		}
-		return "map[" + handleAstType(typ.Key, file) + "]" + handleAstType(typ.Value, file)
-	case *ast.Ident:
-		ident := expr.(*ast.Ident)
-		pos := fileSet.Position(ident.Pos())
-		buf := []byte{0}
-		_, err := file.ReadAt(buf, int64(pos.Offset))
-		if err != nil {
-			panic(interface{}(err))
-		}
-		if buf[0] == '*' {
-			return "*" + ident.Name
-		}
-		return ident.Name
-	case *ast.StarExpr:
-		s := expr.(*ast.StarExpr)
-		pos := fileSet.Position(s.Pos())
-		buf := []byte{0}
-		_, err := file.ReadAt(buf, int64(pos.Offset))
-		if err != nil {
-			panic(interface{}(err))
-		}
-		if buf[0] == '*' {
-			return "*" + handleAstType(s.X, file)
-		}
-		return handleAstType(s.X, file)
-	case *ast.ArrayType:
-		at := expr.(*ast.ArrayType)
-		pos := fileSet.Position(at.Pos())
-		buf := []byte{0}
-		_, err := file.ReadAt(buf, int64(pos.Offset))
-		if err != nil {
-			panic(interface{}(err))
-		}
-		if buf[0] == '*' {
-			return "*[]" + handleAstType(at.Elt, file)
-		}
-		return "[]" + handleAstType(at.Elt, file)
-	case *ast.SelectorExpr:
-		se := expr.(*ast.SelectorExpr)
-		return handleAstType(se.X, file) + "." + handleAstType(se.Sel, file)
-	default:
-		panic(interface{}("type is no supported"))
+// Use the Go printer for generic arguments, nested types and import aliases.
+// Standardize the two runtime aliases across files belonging to a service.
+func methodArgs(fields *ast.FieldList, imports, used map[string]string) []Argument {
+	if fields == nil {
+		return nil
 	}
+	var args []Argument
+	for _, f := range fields.List {
+		ast.Inspect(f.Type, func(n ast.Node) bool {
+			sel, ok := n.(*ast.SelectorExpr)
+			if !ok {
+				return true
+			}
+			ident, ok := sel.X.(*ast.Ident)
+			if !ok {
+				return true
+			}
+			path, ok := imports[ident.Name]
+			if !ok {
+				return true
+			}
+			switch path {
+			case "github.com/nyan233/littlerpc/core/stream":
+				ident.Name = "stream"
+			case "github.com/nyan233/littlerpc/core/common/context":
+				ident.Name = "rpcctx"
+			}
+			used[ident.Name] = path
+			return true
+		})
+		var typ strings.Builder
+		if err := format.Node(&typ, fileSet, f.Type); err != nil {
+			panic(err)
+		}
+		if len(f.Names) == 0 {
+			args = append(args, Argument{Type: typ.String()})
+		}
+		for _, name := range f.Names {
+			args = append(args, Argument{Name: name.Name, Type: typ.String()})
+		}
+	}
+	return args
 }
-
 func writeDefaultValue(str string) (string, error) {
 	// 切片和指针类型直接返回nil
 	if str[0] == '*' || (str[0] == '[' && str[1] == ']') {
