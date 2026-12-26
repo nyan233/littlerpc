@@ -28,7 +28,8 @@ func (cs *connSource) writeMessage(m *message.Message, w msgwriter.Writer) error
 		m.SetMsgId(cs.GetMsgId())
 	}
 	err := w.Write(msgwriter.Argument{
-		Message: m, Conn: cs, Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler,
+		Message: m, Conn: cs, Queue: &cs.writes,
+		Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler,
 	}, message.MagicNumber)
 	if err != nil && err.Code() == perror.ConnectionErr {
 		_ = cs.Close()

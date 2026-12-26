@@ -38,6 +38,7 @@ type connSourceDesc struct {
 	sendSeq    atomic.Uint64
 	Parser     msgparser.Parser
 	Writer     msgwriter.Writer
+	writes     msgwriter.WriteQueue
 	remoteAddr net.Addr
 	localAddr  net.Addr
 	ctxManager *contextManager

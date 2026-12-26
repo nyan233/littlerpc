@@ -253,6 +253,7 @@ type connSource struct {
 	// 负责消息的解析
 	parser  msgparser.Parser
 	writer  msgwriter.Writer
+	writes  msgwriter.WriteQueue
 	session stream.Session
 	mu      sync.Mutex
 	// 用于事件循环读取完毕的通知

@@ -38,7 +38,10 @@ func (d *connSourceDesc) writeMessage(m *message.Message, header byte) error {
 		id = d.sendSeq.Add(1) | serverBit
 	}
 	m.SetMsgId(id)
-	err := d.Writer.Write(msgwriter.Argument{Message: m, Conn: d.conn, Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler}, header)
+	err := d.Writer.Write(msgwriter.Argument{
+		Message: m, Conn: d.conn, Queue: &d.writes,
+		Encoder: packer.Get(message.DefaultPacker), EHandle: errorhandler.DefaultErrHandler,
+	}, header)
 	if err != nil && err.Code() == perror.ConnectionErr {
 		_ = d.conn.Close()
 	}

@@ -38,6 +38,9 @@ type Factory func(writers ...Writer) Writer
 type Argument struct {
 	Message *message.Message
 	Conn    transport.ConnAdapter
+	// Queue is shared by native writers on the same connection. When nil,
+	// Mux still bounds each write but cannot coordinate concurrent callers.
+	Queue   *WriteQueue
 	Encoder packer.Packer
 	// 不为nil时则说明Server开启了Debug模式
 	// 为true表示开启了Mux

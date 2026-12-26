@@ -30,7 +30,7 @@ func (l *lRPCNoMux) Write(arg Argument, header byte) (err perror.LErrorDesc) {
 	if marshalErr != nil {
 		return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageEncoding, marshalErr.Error())
 	}
-	writeN, wErr := arg.Conn.Write(*bp)
+	writeN, wErr := arg.writeNoMux(*bp)
 	defer func() {
 		if arg.OnComplete != nil {
 			arg.OnComplete(*bp, err)

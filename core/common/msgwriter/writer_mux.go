@@ -20,57 +20,73 @@ func (l *lRPCMux) Header() []byte {
 	return []byte{mux2.Enabled}
 }
 
+// Bound one turn even without contention. Under contention each large
+// message rejoins the back of its queue after a smaller batch.
+const (
+	maxBatchBlocks  = (32 << 10) / mux2.MaxBlockSize
+	contendedBlocks = 8
+)
+
 func (l *lRPCMux) Write(arg Argument, header byte) perror.LErrorDesc {
 	if err := encoder(arg); err != nil {
 		return err
 	}
-	msg := arg.Message
-	// write data
-	// 大于一个MuxBlock时则分片发送
-	buf1 := sharedpool.GetBytes()
-	buf2 := sharedpool.GetBytes()
-	defer sharedpool.PutBytes(buf1)
-	defer sharedpool.PutBytes(buf2)
-	iter, err := mux2.MarshalIteratorFromMessage(msg, buf1, buf2, mux2.Block{
+	scratch := sharedpool.GetBytes()
+	wire := sharedpool.GetBytes()
+	defer sharedpool.PutBytes(wire)
+	_, err := mux2.MarshalBlocks(arg.Message, scratch, wire, mux2.Block{
 		Flags:    mux2.Enabled,
 		StreamId: random.FastRand(),
-		MsgId:    msg.GetMsgId(),
+		MsgId:    arg.Message.GetMsgId(),
 	})
-	defer func() {
-		// 避免OnComplete遗漏
-		if err, ok := recover().(perror.LErrorDesc); ok && arg.OnComplete != nil {
-			bytes, ok := iter.Forward()
-			if ok {
-				arg.OnComplete(bytes, err)
-			}
-		}
-	}()
+	sharedpool.PutBytes(scratch)
 	if err != nil {
-		return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageEncoding, fmt.Sprintf("Encoding Iterator failed %v", err))
+		return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageEncoding, fmt.Sprintf("encode mux message: %v", err))
 	}
-	for iter.Next() {
-		bytes := iter.Take()
-		if bytes == nil {
-			return arg.EHandle.LWarpErrorDesc(errorhandler.ErrMessageDecoding,
-				fmt.Sprintf("NoMuxMessage Encoding failed, bytes len : %v", len(bytes)))
-		}
-		writeN, err := arg.Conn.Write(bytes)
-		if err != nil {
-			return arg.EHandle.LWarpErrorDesc(errorhandler.ErrConnection,
-				fmt.Sprintf("Write muxMessage failed, bytes len : %v", len(bytes)))
-		}
-		if writeN != len(bytes) {
-			return arg.EHandle.LWarpErrorDesc(errorhandler.ErrConnection,
-				fmt.Sprintf("Mux write bytes not equal : w(%d) != b(%d)", writeN, len(bytes)))
+	if q := arg.Queue; q != nil && !q.muxUsed.Load() {
+		q.muxUsed.Store(true)
+	}
+	small := len(*wire) <= mux2.MaxBlockSize
+	for data := *wire; len(data) > 0; {
+		batch, writeErr := arg.writeMuxBatch(data, small)
+		if writeErr != nil {
+			return writeErr
 		}
 		if arg.OnDebug != nil {
-			arg.OnDebug(bytes, true)
+			arg.OnDebug(batch, true)
 		}
 		if arg.OnComplete != nil {
-			arg.OnComplete(bytes, nil)
+			arg.OnComplete(batch, nil)
 		}
+		data = data[len(batch):]
 	}
 	return nil
+}
+
+// Only the socket write owns a turn. Callbacks may themselves write to the
+// connection and retain their original one-callback-per-block contract.
+func (arg *Argument) writeMuxBatch(data []byte, small bool) ([]byte, perror.LErrorDesc) {
+	blocks := maxBatchBlocks
+	if q := arg.Queue; q != nil {
+		if q.acquire(small) {
+			blocks = contendedBlocks
+		}
+		defer q.release(small)
+	}
+	if arg.OnDebug != nil || arg.OnComplete != nil {
+		blocks = 1
+	}
+	if limit := blocks * mux2.MaxBlockSize; len(data) > limit {
+		data = data[:limit:limit]
+	}
+	n, err := arg.Conn.Write(data)
+	if err != nil {
+		return nil, arg.EHandle.LWarpErrorDesc(errorhandler.ErrConnection, fmt.Sprintf("write mux message: %v", err))
+	}
+	if n != len(data) {
+		return nil, arg.EHandle.LWarpErrorDesc(errorhandler.ErrConnection, fmt.Sprintf("short mux write: %d of %d", n, len(data)))
+	}
+	return data, nil
 }
 
 func (l *lRPCMux) Reset() {

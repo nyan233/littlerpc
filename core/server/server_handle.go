@@ -21,13 +21,17 @@ func (s *Server) encodeAndSendMsg(msgOpt *messageOpt, msg *message.Message, befo
 		s.handleError(msgOpt.Conn, msgOpt.Desc.Writer, msg.GetMsgId(), beforeErr)
 		return
 	}
-	err := msgOpt.Desc.Writer.Write(msgwriter.Argument{
+	arg := msgwriter.Argument{
 		Message: msg,
 		Conn:    msgOpt.Conn,
+		Queue:   &msgOpt.Desc.writes,
 		Encoder: msgOpt.Packer,
-		OnDebug: debug.MessageDebug(s.logger, s.config.Load().Debug),
 		EHandle: s.eHandle,
-	}, msgOpt.Header)
+	}
+	if s.config.Load().Debug {
+		arg.OnDebug = debug.MessageDebug(s.logger, true)
+	}
+	err := msgOpt.Desc.Writer.Write(arg, msgOpt.Header)
 	_ = s.pManager.AfterSend4S(msgOpt.PCtx, msg, err)
 }
 

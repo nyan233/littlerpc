@@ -7,7 +7,6 @@ import (
 	"github.com/nyan233/littlerpc/core/common/errorhandler"
 	"github.com/nyan233/littlerpc/core/common/msgwriter"
 	"github.com/nyan233/littlerpc/core/common/sharedpool"
-	"github.com/nyan233/littlerpc/core/common/utils/debug"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
 	"github.com/nyan233/littlerpc/core/utils/convert"
@@ -123,8 +122,8 @@ func (rpc *call) write(msg *message.Message) perror.LErrorDesc {
 	writeErr := rpc.cfg.Writer.Write(msgwriter.Argument{
 		Message: msg,
 		Conn:    rpc.conn,
+		Queue:   &rpc.conn.writes,
 		Encoder: rpc.cfg.Packer,
-		OnDebug: debug.MessageDebug(c.logger, false),
 		EHandle: c.eHandle,
 	}, math.MaxUint8)
 	if err := c.pluginManager.AfterSend4C(rpc.pluginCtx, msg, writeErr); err != nil {
