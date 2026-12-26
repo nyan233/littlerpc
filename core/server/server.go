@@ -22,6 +22,7 @@ import (
 	"github.com/nyan233/littlerpc/core/common/utils/debug"
 	"github.com/nyan233/littlerpc/core/container"
 	lerror "github.com/nyan233/littlerpc/core/protocol/error"
+	"github.com/nyan233/littlerpc/core/stream"
 	"github.com/nyan233/littlerpc/internal/pool"
 )
 
@@ -32,6 +33,8 @@ const (
 )
 
 type connSourceDesc struct {
+	conn       transport2.ConnAdapter
+	session    stream.Session
 	Parser     msgparser.Parser
 	Writer     msgwriter.Writer
 	remoteAddr net.Addr
@@ -153,11 +156,12 @@ func (s *Server) RegisterClass(source string, i interface{}, custom map[string]m
 				continue
 			}
 		}
-		option, ok := custom[method.Name]
-		if !ok {
-			s.registerProcess(src, method.Name, value.Method(i), nil)
-		} else {
-			s.registerProcess(src, method.Name, value.Method(i), &option)
+		var opt *metadata.ProcessOption
+		if option, ok := custom[method.Name]; ok {
+			opt = &option
+		}
+		if err := s.registerProcess(src, method.Name, value.Method(i), opt); err != nil {
+			return err
 		}
 	}
 	eValue := value
@@ -187,8 +191,13 @@ func (s *Server) RegisterClass(source string, i interface{}, custom map[string]m
 	return nil
 }
 
-func (s *Server) registerProcess(src *metadata.Source, process string, processValue reflect.Value, option *metadata.ProcessOption) {
+func (s *Server) registerProcess(src *metadata.Source, process string, processValue reflect.Value, option *metadata.ProcessOption) error {
+	mode, err := stream.Describe(processValue.Type())
+	if err != nil {
+		return fmt.Errorf("%s: %w", process, err)
+	}
 	processDesc := &metadata.Process{
+		Stream: mode,
 		Value:  processValue,
 		Option: s.config.Load().DefaultProcessOption,
 	}
@@ -211,6 +220,10 @@ func (s *Server) registerProcess(src *metadata.Source, process string, processVa
 	}
 	for j := 0; j < processValue.Type().NumIn(); j++ {
 		processDesc.ArgsType = append(processDesc.ArgsType, processValue.Type().In(j))
+	}
+	if mode != stream.Unary {
+		processDesc.Option = metadata.ProcessOption{}
+		return nil
 	}
 	// NOTE: 2025/07/27 method first arg must is *context.Context
 	jOffset := 1
@@ -238,7 +251,7 @@ asyncCheck:
 	if processDesc.Option.SyncCall {
 		// TODO nop
 	}
-	return
+	return nil
 }
 
 func (s *Server) scanRpcServer(typ reflect.Type) (reflect.Type, int) {
@@ -271,9 +284,11 @@ func (s *Server) RegisterAnonymousFunc(service string, fn interface{}, option *m
 	if !ok {
 		return errors.New("source not found")
 	}
-	s.registerProcess(source, service, reflect.ValueOf(fn), option)
+	if err := s.registerProcess(source, service, reflect.ValueOf(fn), option); err != nil {
+		return err
+	}
 	process := source.ProcessSet[service]
-	if process != nil {
+	if process == nil {
 		return errors.New("register failed process is empty")
 	}
 	s.services.Store(fmt.Sprintf("%s.%s", AnonymousSource, service), process)

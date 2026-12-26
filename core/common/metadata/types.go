@@ -4,6 +4,8 @@ import (
 	"reflect"
 	"sync"
 	"unsafe"
+
+	"github.com/nyan233/littlerpc/core/stream"
 )
 
 type Source struct {
@@ -14,7 +16,8 @@ type Source struct {
 // Process v0.40从Method更名到Process
 // 过程的名字更适合同时描述方法和函数
 type Process struct {
-	Value reflect.Value
+	Stream stream.Mode
+	Value  reflect.Value
 	// v0.4.6开始, 事先准备好的Args List, 避免查找元数据的开销
 	// client不包含opts -> []CallOption
 	ArgsType []reflect.Type

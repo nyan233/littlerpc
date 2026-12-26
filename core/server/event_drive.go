@@ -7,6 +7,7 @@ import (
 	"github.com/nyan233/littlerpc/core/middle/plugin"
 	lerror "github.com/nyan233/littlerpc/core/protocol/error"
 	"github.com/nyan233/littlerpc/core/protocol/message"
+	"github.com/nyan233/littlerpc/core/stream"
 	"github.com/nyan233/littlerpc/core/utils/convert"
 	"math"
 	"runtime"
@@ -28,6 +29,7 @@ func (s *Server) onClose(conn transport.ConnAdapter, err error) {
 		s.logger.Warn("LRPC: onClose connection source not found")
 		return
 	}
+	desc.session.Close(err)
 	desc.ctxManager.Close()
 }
 
@@ -68,10 +70,16 @@ func (s *Server) parseMessageAndHandle(c transport.ConnAdapter, data []byte, pre
 		// 在解码消息失败时也不可能拿到正确的msgId
 		s.handleError(c, desc.Writer, math.MaxUint64, s.eHandle.LWarpErrorDesc(errorhandler.ErrMessageDecoding, err.Error()))
 		s.logger.Warn("LRPC: parse failed %v", err)
+		desc.session.Close(err)
+		_ = c.Close()
 		return
 	}
 	defer desc.Parser.FreeContainer(traitMsgs)
 	for _, traitMsg := range traitMsgs {
+		if stream.IsFrame(traitMsg.Message.GetMsgType()) {
+			desc.session.Handle(traitMsg.Message)
+			continue
+		}
 		// init message option
 		msgOpt := newConnDesc(s, traitMsg, c, desc)
 		msgOpt.SelectCodecAndEncoder()
@@ -114,6 +122,8 @@ func (s *Server) onOpen(conn transport.ConnAdapter) {
 	desc.ctxManager = newContextManager()
 	desc.remoteAddr = conn.RemoteAddr()
 	desc.localAddr = conn.LocalAddr()
+	desc.conn = conn
+	desc.session.Init(desc, streamAcceptor{server: s, desc: desc})
 	conn.SetSource(desc)
 	// init keepalive
 	if cfg.KeepAlive {

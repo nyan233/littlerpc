@@ -26,6 +26,9 @@ func (r *RpcServer) HijackProcess(name string, fn func(stub *Stub)) error {
 	if !ok {
 		return errorhandler.ServiceNotfound
 	}
+	if process.Stream != 0 {
+		return errorhandler.ErrCallArgsType
+	}
 	process.Hijack = true
 	process.Hijacker = unsafe.Pointer(&fn)
 	return nil

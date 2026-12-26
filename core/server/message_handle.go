@@ -88,6 +88,10 @@ func (s *Server) messageCall(msgOpt *messageOpt, desc *connSourceDesc) {
 		s.handleError(msgOpt.Conn, desc.Writer, msgId, err)
 		return
 	}
+	if msgOpt.Service.Stream != 0 {
+		s.handleError(msgOpt.Conn, desc.Writer, msgId, s.eHandle.LWarpErrorDesc(errorhandler.ErrServer, "stream method requires OpenStream"))
+		return
+	}
 	option := msgOpt.Service.Option
 	pooled := !option.SyncCall && !option.UseRawGoroutine
 	hijack := msgOpt.Hijack()

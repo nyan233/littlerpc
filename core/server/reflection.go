@@ -81,6 +81,9 @@ func (l *LittleRpcReflection) MethodArgumentType(ctx *context.Context, serviceNa
 	argDesc := make([]ArgumentType, 0, 4)
 	typ := service.Value.Type()
 	for i := 0; i < typ.NumIn(); i++ {
+		if i == 1 && service.Stream != 0 {
+			continue
+		}
 		in := typ.In(i)
 		argDesc = append(argDesc, getArgumentType(in))
 	}

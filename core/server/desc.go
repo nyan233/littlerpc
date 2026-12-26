@@ -1,8 +1,11 @@
 package server
 
+import "github.com/nyan233/littlerpc/core/stream"
+
 type ServiceMethod struct {
 	Name    string
 	Options map[string]interface{}
+	Stream  stream.Mode
 }
 
 type Desc struct {
