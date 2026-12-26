@@ -158,21 +158,25 @@ func (c *messageOpt) checkCallArgs(ctx *context2.Context) ([]reflect.Value, perr
 		callArgs = c.Service.Pool.Get().([]reflect.Value)
 	} else {
 		callArgs = allocValueFromArgsType(c.Service.ArgsType, func(idx int) bool {
-			return !(idx < 1)
-		}, func(arg reflect.Type) reflect.Value {
-			if len(iter.Take()) == 0 {
-				return reflect.New(arg).Elem()
-			} else {
-				return allocDefaultNewFunc(arg)
-			}
-		})
+			return idx > 0
+		}, allocDefaultNewFunc)
 	}
 	// 在解码前接管参数，解码失败和插件中断时也由 finishCall 统一回收。
 	c.CallArgs = callArgs
 	callArgs[0] = reflect.ValueOf(ctx)
-	iter.Reset()
 	for i := 1; i < len(callArgs) && iter.Next(); i++ {
-		callArg, err := check.UnMarshalFromUnsafe(c.Codec, iter.Take(), callArgs[i].Interface())
+		data := iter.Take()
+		// An empty protobuf request is still one argument. The generic
+		// helper returns nil for zero bytes, which is not a reflect.Value.
+		if len(data) == 0 {
+			if callArgs[i].Kind() == reflect.Pointer {
+				if err := c.Codec.Unmarshal(data, callArgs[i].Interface()); err != nil {
+					return nil, c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrCodecUnMarshalError, err.Error())
+				}
+			}
+			continue
+		}
+		callArg, err := check.UnMarshalFromUnsafe(c.Codec, data, callArgs[i].Interface())
 		if err != nil {
 			return nil, c.Server.eHandle.LWarpErrorDesc(errorhandler.ErrCodecMarshalError, err.Error())
 		}
