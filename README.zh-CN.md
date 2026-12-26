@@ -10,12 +10,10 @@ LittleRpc 是一个基于 [ddio](https://github.com/nyan233/ddio) 的轻量级 G
 用 `Post` 或 `Request2` 调用 Go 方法。网关和调试工具可以用 `PostWithBytes` 或 `RawCall`
 直接转发已编码的参数，省去一次解码和重新编码。
 
-通过 [流式调用](./core/stream/README.md) 实现 Watch、连续上传和双向收发。
-普通 RPC 和多个流可以复用同一条连接。[Watch 示例](./example/watch)展示了如何用版本号恢复订阅。
-标准 Protobuf 服务可用 [protoc-gen-go-lrpc](./cmd/protoc-gen-go-lrpc) 生成代理和服务端接口。
-参见[单连接流式基准](./benchmark/stream.md)。
+通过[流式调用](#流式调用)实现 Watch、连续上传和双向收发。
+可以用 Go 或 Protobuf 定义服务，也可以直接运行 [Watch 示例](./example/watch)。
 
-[快速开始](#快速开始) · [传输配置](#传输配置) · [客户端连接池](#客户端连接池) · [网关透传](#网关透传) · [RawCall](#多参数字节透传) · [从旧版本迁移](#从旧版本迁移) · [示例与工具](#示例与工具) · [性能对比](#性能对比)
+[快速开始](#快速开始) · [流式调用](#流式调用) · [传输配置](#传输配置) · [客户端连接池](#客户端连接池) · [网关透传](#网关透传) · [RawCall](#多参数字节透传) · [从旧版本迁移](#从旧版本迁移) · [示例与工具](#示例与工具) · [性能对比](#性能对比)
 
 ## 快速开始
 
@@ -36,6 +34,103 @@ go run ./quick_start
 
 要在其他模块中测试本地改动，可以在该模块中执行
 `go mod edit -replace=github.com/nyan233/littlerpc=../littlerpc`，将路径换成本地仓库的实际位置。
+
+## 流式调用
+
+从 `v0.6.0` 起，多个流和普通 RPC 可以共用一条连接，Mux 和 NoMux 都支持流式调用。
+例如，配置中心的客户端先用 `List` 取一次快照，再用 `Watch` 订阅该版本之后的变更。
+
+### 运行 Watch
+
+在仓库根目录打开两个终端。先在第一个终端启动[服务端](./example/watch/registry.go)，再在第二个终端启动[客户端](./example/watch/main.go)。
+
+```sh
+cd example
+go run ./watch -serve
+```
+
+```sh
+cd example
+go run ./watch
+```
+
+客户端会先打印快照，之后每秒打印一条带版本号的更新。按 Ctrl+C 停止订阅。
+在 `example` 目录运行 `go test ./watch -run TestWatchRecovery -v`，可以验证断线补读和游标过期后的快照恢复。
+
+### 实现 Watch
+
+**服务端**用 `s.RegisterClass("Registry", registry, nil)` 注册服务。框架在上下文之后注入
+`*stream.Sender[Change]`。示例中的 `r.next` 先查历史记录，没有新版本时等待更新或 `ctx.Done()`。
+这里的 `rpcctx` 和 `stream` 分别来自 `github.com/nyan233/littlerpc/core/common/context` 和
+`github.com/nyan233/littlerpc/core/stream`。
+
+```go
+func (r *Registry) Watch(ctx *rpcctx.Context, out *stream.Sender[Change], req *WatchRequest) error {
+	after := req.AfterRevision
+	for {
+		change, err := r.next(ctx, after)
+		if err != nil {
+			return err
+		}
+		if err := out.Send(&change); err != nil {
+			return err
+		}
+		after = change.Revision
+	}
+}
+```
+
+**客户端**每次开流都创建一个新的 `Receiver`。正常结束时，`Recv()` 返回 `io.EOF`。
+提前退出时，`defer rx.Close()` 会取消订阅并释放未读消息。
+
+```go
+func watch(ctx *rpcctx.Context, c *client.Client, after uint64, apply func(Change) error) error {
+	req := &WatchRequest{AfterRevision: after}
+	rx := new(stream.Receiver[Change])
+	if err := c.OpenStream("Registry.Watch", nil, ctx, req, rx); err != nil {
+		return err
+	}
+	defer rx.Close()
+
+	for {
+		change, err := rx.Recv()
+		if err == io.EOF {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if err := apply(*change); err != nil {
+			return err
+		}
+	}
+}
+```
+
+使用 [pxtor 生成的代理](./example/watch/registry_proxy.go)时，可用 `rx, err := NewRegistry(c).Watch(ctx, req)` 打开同一个流。
+
+**断线续订**由应用负责。处理成功后再保存版本号，重连时把这个版本号传给 `AfterRevision`。
+[完整示例](./example/watch/main.go)在内存中保留最近 32 个版本。游标过期时，客户端重新调用 `List` 取得快照，再订阅后续变更。
+
+### 用 Protobuf 定义流
+
+[protoc-gen-go-lrpc](./cmd/protoc-gen-go-lrpc) 根据标准 Protobuf 的 `stream` 标记生成客户端代理和服务端接口。
+[registry.proto](./cmd/protoc-gen-go-lrpc/test/registry.proto) 展示了三种流式方法。
+
+| 调用方式 | Protobuf 方法 | 客户端用法 |
+| --- | --- | --- |
+| 服务端流 | `rpc Watch(WatchRequest) returns (stream ChangeBatch)` | 调用 `Watch(ctx, req)`，循环 `Recv()` |
+| 客户端流 | `rpc Publish(stream ChangeBatch) returns (PublishResult)` | 调用 `Publish(ctx)`，逐批 `Send(batch)`，最后用 `CloseAndRecv()` 取结果 |
+| 双向流 | `rpc Subscribe(stream WatchCommand) returns (stream WatchReply)` | 调用 `Subscribe(ctx)`，并行收发，`CloseSend()` 后还能继续接收 |
+
+在同版本仓库根目录运行 `go -C cmd/protoc-gen-go-lrpc install .` 安装插件（需要 Go 1.22 或更高版本）。
+将 `protoc`、`protoc-gen-go` 和 `protoc-gen-go-lrpc` 加入 PATH 后，在 `cmd/protoc-gen-go-lrpc/test`
+目录运行 `protoc --go_out=. --go-lrpc_out=. registry.proto` 即可生成示例代码。
+
+生成的代码使用 LittleRpc 协议，不能直连 gRPC HTTP/2 服务。默认编码为 JSON。
+切换到 Protobuf 编码时，双方先[注册编解码器](./example/codec/protobuf/codec.go)，客户端再指定 `client.WithCodec("protobuf")`。
+
+更多细节见[流控与消息大小限制](./core/stream/README.md)、[单连接基准](./benchmark/stream.md)和 [Mux 大小消息混发测试](./benchmark/mux-fairness.md)。
 
 ## 传输配置
 
