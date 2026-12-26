@@ -97,13 +97,43 @@ func TestMuxConcurrentStreams(t *testing.T) {
 // Each timed operation is one 128-byte request/response on the same socket
 // as one or four continuously consumed 30,000-byte Mux Watch streams.
 func BenchmarkMuxMixed(b *testing.B) {
-	b.Run("OneWatch", func(b *testing.B) { benchmarkMuxMixed(b, 1, false) })
-	b.Run("FourWatches", func(b *testing.B) { benchmarkMuxMixed(b, 4, false) })
-	b.Run("FourWatchesNoMuxRPC", func(b *testing.B) { benchmarkMuxMixed(b, 4, true) })
+	b.Run("OneWatch", func(b *testing.B) { benchmarkMuxMixed(b, 1, false, false) })
+	b.Run("FourWatches", func(b *testing.B) { benchmarkMuxMixed(b, 4, false, false) })
+	b.Run("FourWatchesNoMuxRPC", func(b *testing.B) { benchmarkMuxMixed(b, 4, true, false) })
+	b.Run("PacedWatches", func(b *testing.B) { benchmarkMuxMixed(b, 4, false, true) })
 }
 
-func benchmarkMuxMixed(b *testing.B, n int, unary bool) {
-	c, _ := loopbackRPC(b, new(streamsFixture), nil, client.WithMuxWriter())
+type pacedWatches struct{ streamsFixture }
+
+// Pace by elapsed time so timer granularity does not set the offered load.
+// Four producers target a combined 1,600 events/s in periodic bursts.
+func (*pacedWatches) Watch(ctx *rpcctx.Context, out *stream.Sender[string], r *watchRequest) error {
+	data := strings.Repeat("X", r.Size)
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	start := time.Now()
+	for sent := 0; ; {
+		due := 1 + int(time.Since(start)/(time.Second/400))
+		for sent < due {
+			if err := out.Send(&data); err != nil {
+				return err
+			}
+			sent++
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
+func benchmarkMuxMixed(b *testing.B, n int, unary, paced bool) {
+	var service any = new(streamsFixture)
+	if paced {
+		service = new(pacedWatches)
+	}
+	c, _ := loopbackRPC(b, service, nil, client.WithMuxWriter())
 	ctx := rpcctx.Background()
 	ch := new(stream.BidiClient[string, string])
 	if !unary {
