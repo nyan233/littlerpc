@@ -69,6 +69,52 @@ func TestParseOnReaderSplitHeader(t *testing.T) {
 	require.Equal(t, []uint64{1, 2}, ids)
 }
 
+func TestMuxReadGrowth(t *testing.T) {
+	_, wire := buildBenchmarkWire(30000, 5)
+	p := NewLRPCTrait(NewDefaultAllocator(), DefaultBufferSize).(*lRPCTrait)
+	src := bytes.NewReader(wire)
+	read := func(reader func([]byte) (int, error)) int {
+		msgs, err := p.ParseOnReader(reader)
+		require.NoError(t, err)
+		for _, pm := range msgs {
+			require.Equal(t, 30000, len(pm.Message.Payloads()))
+			p.FreeMessage(pm.Message)
+		}
+		n := len(msgs)
+		p.FreeContainer(msgs)
+		return n
+	}
+	// A header or a short read cannot trigger speculative allocation.
+	require.Zero(t, read(func(dst []byte) (int, error) { return src.Read(dst[:48]) }))
+	require.Equal(t, 4096, cap(p.halfBuffer))
+	var received int
+	for _, want := range []int{8192, 16384, 32768, 32768} {
+		received += read(src.Read)
+		require.Equal(t, want, cap(p.halfBuffer))
+	}
+	for src.Len() != 0 {
+		received += read(src.Read)
+	}
+	require.Equal(t, 5, received)
+	require.Empty(t, p.muxAssemblies)
+	require.Equal(t, 32768, cap(p.halfBuffer))
+}
+
+func TestParserBatchOwnership(t *testing.T) {
+	a := NewDefaultAllocator()
+	first := append(a.AllocContainer(), ParserMessage{Message: message.New()})
+	second := append(a.AllocContainer(), ParserMessage{Message: message.New()})
+	a.FreeContainer(first)
+	require.NotNil(t, second[0].Message)
+	reused := a.AllocContainer()
+	require.Empty(t, reused)
+	require.Same(t, &first[0], &reused[:1][0])
+	require.Nil(t, reused[:1][0].Message)
+	a.FreeContainer(second)
+	a.FreeContainer(make(container.Slice[ParserMessage], 1000))
+	require.Less(t, cap(a.AllocContainer()), 1000)
+}
+
 func TestDefaultReaderKeepsBytesAcrossReadLimit(t *testing.T) {
 	data := []byte("more than eight bytes")
 	src := io.MultiReader(iotest.OneByteReader(bytes.NewReader(data)), iotest.ErrReader(syscall.EWOULDBLOCK))

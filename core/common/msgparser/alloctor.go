@@ -1,6 +1,8 @@
 package msgparser
 
 import (
+	"sync"
+
 	"github.com/nyan233/littlerpc/core/common/sharedpool"
 	"github.com/nyan233/littlerpc/core/container"
 	"github.com/nyan233/littlerpc/core/protocol/message"
@@ -13,19 +15,19 @@ type Allocator interface {
 	FreeMessage(message *message.Message)
 }
 
-type simpleAllocator struct{}
-
-var (
-	defaultAllocator           = new(simpleAllocator)
-	parserMessageContainerPool = sharedpool.NewContainerPool[ParserMessage](4)
-)
+// Keep one returned batch with this parser. Taking the address of a slice
+// passed by value to sync.Pool.Put allocated a new slice header on every read.
+type simpleAllocator struct {
+	mu    sync.Mutex
+	batch container.Slice[ParserMessage]
+}
 
 func NewDefaultAllocator() Allocator {
-	return defaultAllocator
+	return new(simpleAllocator)
 }
 
 func NewAllocTorForUnitTest() Allocator {
-	return defaultAllocator
+	return NewDefaultAllocator()
 }
 
 func (s *simpleAllocator) AllocMessage() *message.Message {
@@ -37,9 +39,25 @@ func (s *simpleAllocator) FreeMessage(message *message.Message) {
 }
 
 func (s *simpleAllocator) AllocContainer() container.Slice[ParserMessage] {
-	return *parserMessageContainerPool.Get()
+	s.mu.Lock()
+	b := s.batch
+	s.batch = nil
+	s.mu.Unlock()
+	if b == nil {
+		return make(container.Slice[ParserMessage], 0, 4)
+	}
+	return b
 }
 
 func (s *simpleAllocator) FreeContainer(c container.Slice[ParserMessage]) {
-	parserMessageContainerPool.Put(&c)
+	// Do not pin a burst of messages or a very large batch to an idle socket.
+	if cap(c) > 256 {
+		return
+	}
+	for i := range c {
+		c[i] = ParserMessage{}
+	}
+	s.mu.Lock()
+	s.batch = c[:0]
+	s.mu.Unlock()
 }

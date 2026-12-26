@@ -252,6 +252,7 @@ type connSource struct {
 	slot *connSlot
 	// 负责消息的解析
 	parser  msgparser.Parser
+	read    func([]byte) (int, error)
 	writer  msgwriter.Writer
 	writes  msgwriter.WriteQueue
 	session stream.Session
@@ -273,6 +274,7 @@ func newConnSource(msgFactory msgparser.Factory, conn transport.ConnAdapter, nod
 		remoteAddr:  conn.RemoteAddr(),
 		node:        node,
 		parser:      msgFactory(msgparser.NewDefaultAllocator(), 4096),
+		read:        msgparser.DefaultReader(conn),
 		initSeq:     uint64(random.FastRand()),
 		notifySet:   make(map[uint64]chan Complete, 1024),
 	}

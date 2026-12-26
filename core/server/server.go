@@ -37,6 +37,7 @@ type connSourceDesc struct {
 	session    stream.Session
 	sendSeq    atomic.Uint64
 	Parser     msgparser.Parser
+	read       func([]byte) (int, error)
 	Writer     msgwriter.Writer
 	writes     msgwriter.WriteQueue
 	remoteAddr net.Addr

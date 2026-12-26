@@ -35,7 +35,7 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 	if prepared {
 		allMsg, err = desc.parser.Parse(data)
 	} else {
-		allMsg, err = desc.parser.ParseOnReader(msgparser.DefaultReader(conn))
+		allMsg, err = desc.parser.ParseOnReader(desc.read)
 	}
 	if err != nil {
 		c.logger.Error("LRPC: parse message failed: %v", err)
@@ -53,11 +53,11 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 		// 的话就会导致对应调用被永远阻塞, 要是直接关闭连接的话就会导致无法知道真正出现的问题, 所以通知完
 		// 所有的调用者之后再关闭连接
 		if pMsg.Message.GetMsgId() == math.MaxUint64 {
-			defer func() {
-				for _, unused := range allMsg[i:] {
+			defer func(rest []msgparser.ParserMessage) {
+				for _, unused := range rest {
 					desc.parser.FreeMessage(unused.Message)
 				}
-			}()
+			}(allMsg[i:])
 			oldNotify := desc.SwapNotifyChannel(nil)
 			if oldNotify == nil {
 				c.logger.Warn("LRPC: in onMessage time trigger onClose or parse error")

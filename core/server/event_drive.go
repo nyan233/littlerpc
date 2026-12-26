@@ -62,7 +62,7 @@ func (s *Server) parseMessageAndHandle(c transport.ConnAdapter, data []byte, pre
 	if prepared {
 		traitMsgs, err = desc.Parser.Parse(data)
 	} else {
-		traitMsgs, err = desc.Parser.ParseOnReader(msgparser2.DefaultReader(c))
+		traitMsgs, err = desc.Parser.ParseOnReader(desc.read)
 	}
 	if err != nil {
 		// 错误处理过程会在严重错误时关闭连接, 所以msgId == math.MaxUint64也没有关系
@@ -123,6 +123,7 @@ func (s *Server) onOpen(conn transport.ConnAdapter) {
 		uint32(s.config.Load().ReadBufferSize),
 	)
 	desc.Writer = cfg.WriterFactory()
+	desc.read = msgparser2.DefaultReader(conn)
 	desc.ctxManager = newContextManager()
 	desc.remoteAddr = conn.RemoteAddr()
 	desc.localAddr = conn.LocalAddr()

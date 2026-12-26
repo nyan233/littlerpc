@@ -80,7 +80,23 @@ func (h *lRPCTrait) ParseOnReader(reader func([]byte) (n int, err error)) (msgs 
 		return nil, fmt.Errorf("invalid read count %d for buffer length %d", readN, len(dst))
 	}
 	h.halfBuffer = h.halfBuffer[:currentLen+readN]
-	return h.parseFromHalfBuffer()
+	// Complete Mux blocks move into the assembly table, so a large message
+	// can repeatedly fill a small socket buffer without leaving it full.
+	// Grow only after an actual full read and copy just the unparsed suffix.
+	const muxReadLimit = 32 << 10
+	full := readN > 0 && readN == len(dst) && cap(h.halfBuffer) < muxReadLimit
+	startsMux := full && h.halfBuffer[0] == mux2.Enabled
+	msgs, err = h.parseFromHalfBuffer()
+	if err == nil && full && (startsMux || len(h.muxAssemblies) > 0) {
+		n := cap(h.halfBuffer) * 2
+		if n > muxReadLimit {
+			n = muxReadLimit
+		}
+		buf := make(container.ByteSlice, len(h.halfBuffer), n)
+		copy(buf, h.halfBuffer)
+		h.halfBuffer = buf
+	}
+	return msgs, err
 }
 
 // Parse io.Reader主要用来标识一个读取到半包的连接, 并不会真正去调用他的方法
@@ -105,12 +121,10 @@ func (h *lRPCTrait) parseFromHalfBuffer() (msgs []ParserMessage, err error) {
 	defer func() {
 		if err != nil {
 			h.ResetScan()
-			if len(allMsg) == 0 {
-				return
-			}
 			for _, msg := range allMsg {
 				h.allocTor.FreeMessage(msg.Message)
 			}
+			h.allocTor.FreeContainer(allMsg)
 		}
 	}()
 	var ableParse bool
@@ -166,14 +180,13 @@ func (h *lRPCTrait) parseFromHalfBuffer() (msgs []ParserMessage, err error) {
 			ableParse = ableParse || next
 		}
 	}
-	// 最后的数据不满足长度要求则可以搬迁数据, 至少要经过一次完整的解析
-	if ableParse && (h.halfBuffer.Len()-h.startOffset < h.clickInterval) && h.startOffset > 0 {
-		oldBuffer := h.halfBuffer
-		h.halfBuffer = h.halfBuffer[:h.halfBuffer.Len()-h.startOffset]
-		copy(h.halfBuffer, oldBuffer[h.startOffset:])
-		h.endOffset = h.endOffset - h.startOffset
+	// Compact the consumed prefix even if the next block is short by less
+	// than its header. clickInterval counts from linePtr, not startOffset.
+	if h.startOffset > 0 {
+		h.halfBuffer = h.halfBuffer[:copy(h.halfBuffer, h.halfBuffer[h.startOffset:])]
+		h.endOffset -= h.startOffset
+		h.linePtr -= h.startOffset
 		h.startOffset = 0
-		h.linePtr = h.endOffset
 		h.msgBaseLen = 0
 	}
 	return allMsg, nil
