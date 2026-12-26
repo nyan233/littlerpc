@@ -13,6 +13,7 @@ import (
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	perror "github.com/nyan233/littlerpc/core/protocol/error"
+	"github.com/nyan233/littlerpc/core/stream"
 	"github.com/nyan233/littlerpc/core/utils/random"
 )
 
@@ -141,6 +142,9 @@ func (c *Client) dialSlot(ctx *rpcctx.Context, node ns.Node, pool *nodeConns, sl
 			d.err = c.eHandle.LWarpErrorDesc(errorhandler.ErrConnection, "connection closed during dial")
 		} else {
 			cs.node, cs.pool, cs.slot = node, pool, slot
+			if c.cfg.KeepAlive {
+				cs.startKeepAlive(c.cfg)
+			}
 			d.conn = cs
 			slot.conn.Store(cs)
 		}
@@ -245,17 +249,19 @@ type connSource struct {
 	pool *nodeConns
 	slot *connSlot
 	// 负责消息的解析
-	parser msgparser.Parser
-	mu     sync.Mutex
+	parser  msgparser.Parser
+	session stream.Session
+	mu      sync.Mutex
 	// 用于事件循环读取完毕的通知
 	notifySet map[uint64]chan Complete
 	// Protected by mu. The idle period starts when the last caller leaves.
 	idleDeadline time.Time
 	idleTimer    *time.Timer
+	heartbeat    *heartbeat
 }
 
 func newConnSource(msgFactory msgparser.Factory, conn transport.ConnAdapter, node ns.Node) *connSource {
-	return &connSource{
+	cs := &connSource{
 		ConnAdapter: conn,
 		localAddr:   conn.LocalAddr(),
 		remoteAddr:  conn.RemoteAddr(),
@@ -264,10 +270,16 @@ func newConnSource(msgFactory msgparser.Factory, conn transport.ConnAdapter, nod
 		initSeq:     uint64(random.FastRand()),
 		notifySet:   make(map[uint64]chan Complete, 1024),
 	}
+	cs.session.Init(cs, nil)
+	return cs
 }
 
 func (lc *connSource) GetMsgId() uint64 {
-	return atomic.AddUint64(&lc.initSeq, 1)
+	id := atomic.AddUint64(&lc.initSeq, 1)
+	if id == ^uint64(0) {
+		id = atomic.AddUint64(&lc.initSeq, 1)
+	}
+	return id
 }
 
 func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uint64]chan Complete {
@@ -277,6 +289,10 @@ func (lc *connSource) SwapNotifyChannel(notify map[uint64]chan Complete) map[uin
 		lc.idleTimer = nil
 	}
 	old := lc.notifySet
+	if notify == nil && lc.heartbeat != nil {
+		close(lc.heartbeat.done)
+		lc.heartbeat = nil
+	}
 	lc.notifySet = notify
 	lc.mu.Unlock()
 	return old
@@ -302,13 +318,13 @@ func (lc *connSource) takeNotify(id uint64, expected chan Complete) (chan Comple
 		return nil, false
 	}
 	delete(lc.notifySet, id)
-	return ch, len(lc.notifySet) == 0 && lc.isHalfClosed()
+	return ch, len(lc.notifySet) == 0 && lc.isHalfClosed() && lc.session.Active() == 0
 }
 
 func (lc *connSource) HaveNWait() int {
 	lc.mu.Lock()
 	defer lc.mu.Unlock()
-	return len(lc.notifySet)
+	return len(lc.notifySet) + lc.session.Active()
 }
 
 func (lc *connSource) halfClose() (ableRelease bool, err error) {

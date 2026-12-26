@@ -65,11 +65,7 @@ func WithCallPacker(scheme string) CallOption {
 
 func WithCallJsonRpc2() CallOption {
 	return func(cc *callConfig) {
-		var c *Config
-		WithJsonRpc2()(c)
-		cc.Codec = c.Codec
-		cc.Writer = c.Writer
-		cc.Packer = c.Packer
+		cc.Writer = msgwriter2.NewJsonRPC2()
 	}
 }
 

@@ -9,6 +9,7 @@ import (
 	"github.com/nyan233/littlerpc/core/common/transport"
 	"github.com/nyan233/littlerpc/core/middle/ns"
 	"github.com/nyan233/littlerpc/core/protocol/message"
+	"github.com/nyan233/littlerpc/core/stream"
 )
 
 func (c *Client) onRead(conn transport.ConnAdapter) {
@@ -38,6 +39,7 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 	}
 	if err != nil {
 		c.logger.Error("LRPC: parse message failed: %v", err)
+		desc.session.Close(err)
 		err := conn.Close()
 		if err != nil {
 			c.logger.Error("LRPC: close conn failed: %v", err)
@@ -62,6 +64,7 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 				return
 			}
 			pErr := c.handleReturnError(pMsg.Message)
+			desc.session.Close(pErr)
 			// 没有任何接收者则打印错误, 避免错误被忽略
 			if len(oldNotify) == 0 {
 				c.logger.Warn("LRPC: error not receiver : %v", pErr)
@@ -79,6 +82,10 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 			_ = desc.ConnAdapter.Close()
 			return
 		}
+		if stream.IsFrame(pMsg.Message.GetMsgType()) {
+			desc.session.Handle(pMsg.Message)
+			continue
+		}
 		switch pMsg.Message.GetMsgType() {
 		case message.ContextCancel:
 		// Acknowledgements reuse the call ID and never complete a call.
@@ -91,9 +98,10 @@ func (c *Client) parseMessageAndHandle(conn transport.ConnAdapter, data []byte, 
 				}
 				continue
 			}
-			// A late reply after cancellation has no receiver.
+			// A pre-stream peer rejects OPEN with a normal Return.
+			desc.session.TryRejectOpen(pMsg.Message)
 		case message.Pong:
-			// TODO: keep-alive
+			desc.receivePong(pMsg.Message.GetMsgId())
 		default:
 			c.logger.Warn("LRPC: unknown message type")
 		}
@@ -116,6 +124,7 @@ func (c *Client) onClose(conn transport.ConnAdapter, err error) {
 	}
 	oldNotify := cs.SwapNotifyChannel(nil)
 	c.detachConn(cs)
+	cs.session.Close(err)
 	if oldNotify == nil {
 		c.logger.Warn("LRPC: onMessage click parse error")
 	} else {

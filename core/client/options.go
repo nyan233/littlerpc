@@ -65,9 +65,11 @@ func WithDefaultKeepAlive() Option {
 	}
 }
 
+// WithKeepAlive enables connection-level Ping/Pong for native LRPC. Pings run
+// every half timeout. A nonpositive timeout disables keep-alive.
 func WithKeepAlive(timeOut time.Duration) Option {
 	return func(config *Config) {
-		config.KeepAlive = false
+		config.KeepAlive = timeOut > 0
 		config.KeepAliveTimeout = timeOut
 	}
 }
