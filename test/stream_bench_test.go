@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/nyan233/littlerpc/core/client"
 	rpcctx "github.com/nyan233/littlerpc/core/common/context"
 	"github.com/nyan233/littlerpc/core/middle/plugin"
 	"github.com/nyan233/littlerpc/core/server"
@@ -52,7 +53,20 @@ func (*streamsFixture) BidiEcho(_ *rpcctx.Context, ch *stream.BidiServer[string,
 // One operation is one delivered event. The stream and connection are reused.
 // Include opening and draining to prevent pre-buffered events skewing results.
 func BenchmarkStreamWatch(b *testing.B) {
-	c, _ := loopbackRPC(b, new(streamsFixture), nil)
+	benchmarkStreamWatch(b, client.WithNoMuxWriter(), streamPayload)
+}
+func BenchmarkStreamMuxWatch(b *testing.B) {
+	benchmarkStreamWatch(b, client.WithMuxWriter(), streamPayload)
+}
+func BenchmarkStreamWatch30K(b *testing.B) {
+	benchmarkStreamWatch(b, client.WithNoMuxWriter(), 30000)
+}
+func BenchmarkStreamMuxWatch30K(b *testing.B) {
+	benchmarkStreamWatch(b, client.WithMuxWriter(), 30000)
+}
+
+func benchmarkStreamWatch(b *testing.B, writer client.Option, size int) {
+	c, _ := loopbackRPC(b, new(streamsFixture), nil, writer)
 	ctx := rpcctx.Background()
 	rx := new(stream.Receiver[string])
 	if err := c.OpenStream("Test.Watch", nil, ctx, &watchRequest{}, rx); err != nil {
@@ -62,14 +76,14 @@ func BenchmarkStreamWatch(b *testing.B) {
 		b.Fatal(err)
 	}
 	b.ReportAllocs()
-	b.SetBytes(streamPayload)
+	b.SetBytes(int64(size))
 	b.ResetTimer()
 	rx = new(stream.Receiver[string])
-	if err := c.OpenStream("Test.Watch", nil, ctx, &watchRequest{Count: b.N, Size: streamPayload}, rx); err != nil {
+	if err := c.OpenStream("Test.Watch", nil, ctx, &watchRequest{Count: b.N, Size: size}, rx); err != nil {
 		b.Fatal(err)
 	}
 	for i := 0; i < b.N; i++ {
-		if v, err := rx.Recv(); err != nil || len(*v) != streamPayload {
+		if v, err := rx.Recv(); err != nil || len(*v) != size {
 			b.Fatalf("event %d: %v", i, err)
 		}
 	}
@@ -80,7 +94,13 @@ func BenchmarkStreamWatch(b *testing.B) {
 }
 
 func BenchmarkStreamPublish(b *testing.B) {
-	c, _ := loopbackRPC(b, new(streamsFixture), nil)
+	benchmarkStreamPublish(b, client.WithNoMuxWriter())
+}
+func BenchmarkStreamMuxPublish(b *testing.B) {
+	benchmarkStreamPublish(b, client.WithMuxWriter())
+}
+func benchmarkStreamPublish(b *testing.B, writer client.Option) {
+	c, _ := loopbackRPC(b, new(streamsFixture), nil, writer)
 	req := strings.Repeat("x", streamPayload)
 	tx := new(stream.ClientStream[string, int])
 	if err := c.OpenStream("Test.Upload", nil, rpcctx.Background(), nil, tx); err != nil {
@@ -103,7 +123,13 @@ func BenchmarkStreamPublish(b *testing.B) {
 
 // Lockstep send/recv, the same application payload as BenchmarkUnaryEcho.
 func BenchmarkStreamBidiEcho(b *testing.B) {
-	c, _ := loopbackRPC(b, new(streamsFixture), nil)
+	benchmarkStreamBidiEcho(b, client.WithNoMuxWriter())
+}
+func BenchmarkStreamMuxBidiEcho(b *testing.B) {
+	benchmarkStreamBidiEcho(b, client.WithMuxWriter())
+}
+func benchmarkStreamBidiEcho(b *testing.B, writer client.Option) {
+	c, _ := loopbackRPC(b, new(streamsFixture), nil, writer)
 	req := strings.Repeat("x", streamPayload)
 	ch := new(stream.BidiClient[string, string])
 	if err := c.OpenStream("Test.BidiEcho", nil, rpcctx.Background(), nil, ch); err != nil {
